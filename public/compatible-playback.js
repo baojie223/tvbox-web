@@ -45,7 +45,7 @@ function movieStart(bytes) {
   return data.getInt32(list.start + 12) === -1 ? data.getUint32(list.start + 8) / timescale : 0;
 }
 
-export async function playCompatibleMedia(video, media, signal, play, fail) {
+export async function playCompatibleMedia(video, media, signal, play, fail, resume = 0) {
   const { codec, audio, subtitles } = media.compatible;
   const type = `video/mp4; codecs="${codec}${audio ? ', mp4a.40.2' : ''}"`;
   if (!window.MediaSource?.isTypeSupported(type)) {
@@ -60,6 +60,10 @@ export async function playCompatibleMedia(video, media, signal, play, fail) {
   await opened;
   const buffer = source.addSourceBuffer(type);
   source.duration = media.compatible.duration;
+  const target = Number.isFinite(resume) && resume >= 1 && resume < source.duration - 2 ? resume : 0;
+  let resumePending = target > 0;
+  const front = 45;
+  const byteLimit = 96 * 1024 ** 2;
   const subtitleReaders = embeddedSubtitles(video, subtitles, signal);
 
   let request;
@@ -72,6 +76,8 @@ export async function playCompatibleMedia(video, media, signal, play, fail) {
     request = new AbortController();
     const active = AbortSignal.any([signal, request.signal]);
     pending = pending.then(async () => {
+      let bytesPerSecond = 0;
+      let appended = 0;
       active.throwIfAborted();
       if (buffer.updating) await waitFor(buffer, 'updateend', active);
       buffer.abort();
@@ -104,9 +110,25 @@ export async function playCompatibleMedia(video, media, signal, play, fail) {
             value = bytes;
             init = null;
           }
-          buffer.appendBuffer(value);
+          try { buffer.appendBuffer(value); }
+          catch (error) {
+            if (error.name !== 'QuotaExceededError' || !buffer.buffered.length) throw error;
+            const cutoff = video.currentTime - 5;
+            if (cutoff <= buffer.buffered.start(0)) throw error;
+            buffer.remove(0, cutoff);
+            await waitFor(buffer, 'updateend', active);
+            buffer.appendBuffer(value);
+          }
+          appended += value.byteLength;
           await waitFor(buffer, 'updateend', active);
-          while (buffer.buffered.length && buffer.buffered.end(buffer.buffered.length - 1) > video.currentTime + 12) {
+          if (resumePending && buffer.buffered.length && buffer.buffered.end(buffer.buffered.length - 1) >= target) {
+            resumePending = false;
+            video.currentTime = target;
+          }
+          const end = () => buffer.buffered.length ? buffer.buffered.end(buffer.buffered.length - 1) : start;
+          if (end() - start > 2) bytesPerSecond = appended / (end() - start);
+          const targetBuffer = bytesPerSecond ? Math.min(front, Math.max(3, byteLimit / bytesPerSecond - 20)) : front;
+          while (end() - (resumePending ? target : video.currentTime) > targetBuffer) {
             await waitFor(video, 'timeupdate', active);
           }
           const keepFrom = video.currentTime - 20;
@@ -127,11 +149,12 @@ export async function playCompatibleMedia(video, media, signal, play, fail) {
 
   video.addEventListener('seeking', () => {
     const time = video.currentTime;
+    resumePending = false;
     if (!buffer.buffered.length && time === loadingStart) return;
     for (let i = 0; i < buffer.buffered.length; i++) {
       if (time >= buffer.buffered.start(i) && time <= buffer.buffered.end(i)) return;
     }
     load(Math.min(time, media.compatible.duration - 0.001));
   }, { signal });
-  load(0);
+  load(target);
 }

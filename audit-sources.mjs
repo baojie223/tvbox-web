@@ -1,25 +1,14 @@
 import { writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { androidSpiderEnabled, readAndroidCatalog, readAndroidDetail, readAndroidEpisode, withAndroidSpider } from './android-spider.mjs';
-import { playback, sendMedia } from './media.mjs';
-import { bridgeSubscriptions, playbackHeaders, readConfig } from './sources.mjs';
+import { defaultConfig } from './sources.mjs';
 
-const base = new URL(`http://127.0.0.1:${process.env.TVBOX_AUDIT_PORT || 4382}/`);
+const subscriptions = [['王二小', defaultConfig], ['饭太硬', 'http://www.饭太硬.net/tv']];
+
+const base = new URL(`http://127.0.0.1:${process.env.TVBOX_AUDIT_PORT || 4380}/`);
 const filter = new RegExp(process.env.TVBOX_AUDIT_FILTER || '');
 const subscriptionFilter = process.env.TVBOX_AUDIT_SUBSCRIPTION;
 const reportPath = process.argv[2];
 const timeout = Number(process.env.TVBOX_AUDIT_TIMEOUT || 48_000);
 const deep = process.env.TVBOX_AUDIT_DEEP === '1';
-
-const mediaServer = createServer((req, res) => {
-  sendMedia(req.url.slice(7), req, res).catch(() => {
-    if (res.headersSent) res.destroy();
-    else if (!res.destroyed) res.writeHead(502).end();
-  });
-});
-await new Promise(resolve => mediaServer.listen(0, '127.0.0.1', resolve));
-const androidMediaBase = new URL(`http://127.0.0.1:${mediaServer.address().port}/`);
-mediaServer.unref();
 
 async function json(path, params = {}, init = {}) {
   const url = new URL(path, base);
@@ -30,9 +19,9 @@ async function json(path, params = {}, init = {}) {
   return data;
 }
 
-async function probeMedia(path, origin, depth = 0) {
-  if (depth > 4 || !path.startsWith('/media/')) throw new Error('媒体清单没有可验证的地址。');
-  const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(12_000) });
+async function probeMedia(path, depth = 0) {
+  if (depth > 4 || !(path.startsWith('/media/') || path.startsWith('/api/baidu/manifest?'))) throw new Error('媒体清单没有可验证的地址。');
+  const response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(12_000) });
   if (!response.ok) throw new Error(`媒体 HTTP ${response.status}`);
   const stream = response.body.getReader();
   try {
@@ -46,7 +35,7 @@ async function probeMedia(path, origin, depth = 0) {
       }
       const child = manifest.split(/\r?\n/).find(line => line.startsWith('/media/') && line !== '/media/unavailable');
       if (!child) throw new Error('HLS 清单没有视频分片。');
-      await probeMedia(child, origin, depth + 1);
+      await probeMedia(child, depth + 1);
       return 'HLS';
     }
     const type = response.headers.get('content-type') ?? '';
@@ -59,24 +48,23 @@ async function probeMedia(path, origin, depth = 0) {
   }
 }
 
-async function mediaOptions(lines, params, resolveEpisode, origin = base) {
+async function mediaOptions(lines, params) {
   let issue = '详情未提供可播放的分集。';
   for (const line of (lines ?? []).slice(0, deep ? 3 : 2)) {
     for (const episode of line.episodes.slice(0, deep ? 2 : 1)) {
       try {
-        const media = episode.id ? await (resolveEpisode?.(episode.id) ?? json('/api/play', { ...params, episode: episode.id })) : episode;
-        return { episode: episode.name, format: await probeMedia(media.url, origin) };
+        const media = episode.id ? await json('/api/play', { ...params, episode: episode.id }) : episode;
+        return { episode: episode.name, format: await probeMedia(media.url) };
       } catch (error) { issue = error.message; }
     }
   }
   throw new Error(issue);
 }
 
-async function checkVod(site, params, row, android, call) {
-  const loadCatalog = query => call ? readAndroidCatalog(android, { page: 1, ...query }, call) : json('/api/catalog', { ...params, ...query });
+async function checkVod(site, params, row) {
   let catalogIssue;
   const browse = async query => {
-    try { return await loadCatalog(query); }
+    try { return await json('/api/catalog', { ...params, ...query }); }
     catch (error) {
       catalogIssue ??= error;
       return { items: [], categories: [] };
@@ -106,13 +94,9 @@ async function checkVod(site, params, row, android, call) {
   for (const item of items.slice(0, deep ? 3 : 1)) {
     row.sample = item.title;
     try {
-      const detail = call ? await readAndroidDetail(android, item.id, call) : await json('/api/detail', { ...params, id: item.id });
+      const detail = await json('/api/detail', { ...params, id: item.id });
       row.details = (row.details ?? 0) + 1;
-      const resolveEpisode = call ? async id => {
-        const result = await readAndroidEpisode(android, id, call);
-        return playback({ ...result, headers: playbackHeaders(result.headers) });
-      } : undefined;
-      Object.assign(row, await mediaOptions(detail.lines, params, resolveEpisode, call ? androidMediaBase : base), { sample: item.title });
+      Object.assign(row, await mediaOptions(detail.lines, params), { sample: item.title });
       return;
     } catch (error) { issue = error.message; }
   }
@@ -140,17 +124,14 @@ async function checkLive(params, row) {
 
 const queue = [];
 const report = [];
-for (const [index, url] of bridgeSubscriptions.entries()) {
-  const subscription = ['王二小', '饭太硬'][index];
+for (const [subscription, url] of subscriptions) {
   if (subscriptionFilter && subscription !== subscriptionFilter) continue;
   const config = await json('/api/config', {}, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
   });
-  const direct = androidSpiderEnabled ? await readConfig(url) : null;
-  const bindings = new Map((direct?.sites ?? []).filter(site => site.kind === 'android').map(site => [site.id, site]));
   for (const [type, entries] of [['点播', config.sites], ['直播', config.lives]]) {
     for (const item of entries) {
-      if (filter.test(item.name)) queue.push({ subscription, type, item, config: config.id, android: type === '点播' ? bindings.get(item.id) : undefined });
+      if (filter.test(item.name)) queue.push({ subscription, type, item, config: config.id });
     }
   }
   for (const item of config.unavailable) {
@@ -159,18 +140,16 @@ for (const [index, url] of bridgeSubscriptions.entries()) {
 }
 
 const total = queue.length;
-queue.sort((left, right) => Number(Boolean(left.android)) - Number(Boolean(right.android)));
 const requestedWorkers = Math.max(1, Math.min(6, Number(process.env.TVBOX_AUDIT_WORKERS) || 4));
 let next = 0;
 let done = 0;
 await Promise.all(Array.from({ length: requestedWorkers }, async () => {
   while (next < total) {
-    const { subscription, type, item, config, android } = queue[next++];
+    const { subscription, type, item, config } = queue[next++];
     const row = { subscription, type, name: item.name };
     const params = { config, source: item.id };
     try {
-      if (android) await withAndroidSpider(android, call => checkVod(item, params, row, android, call));
-      else if (type === '点播') await checkVod(item, params, row);
+      if (type === '点播') await checkVod(item, params, row);
       else await checkLive(params, row);
       row.status = '样本取流成功';
     } catch (error) {

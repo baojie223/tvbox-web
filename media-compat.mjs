@@ -44,11 +44,11 @@ export async function inspectCompatibleMedia(url, signal) {
   await new Promise((resolve, reject) => {
     child.once('close', resolve);
     child.once('error', error => reject(error.code === 'ENOENT'
-      ? new Error('花卷原画需要 FFmpeg 检查音轨。请运行 npm ci，或通过 TVBOX_FFMPEG 指定 FFmpeg。')
-      : new Error('花卷原画音轨检查超时或中断。')));
+      ? new Error('网盘原画需要 FFmpeg 检查音轨。请运行 npm ci，或通过 TVBOX_FFMPEG 指定 FFmpeg。')
+      : new Error('网盘原画音轨检查超时或中断。')));
   });
   const [, video, profile] = /Stream #\d+:\d+[^\r\n]*: Video: (\w+)(?: \(([^)]+)\))?/.exec(info) ?? [];
-  if (!video) throw new Error('无法读取花卷原画的音视频轨道。');
+  if (!video) throw new Error('无法读取网盘原画的音视频轨道。');
   const audio = /Stream #\d+:\d+[^\r\n]*: Audio: (\w+)/.exec(info)?.[1];
   const subtitles = subtitleTracks(info);
   const convertAudio = audio && !['aac', 'mp3', 'opus', 'vorbis'].includes(audio);

@@ -1,4 +1,3 @@
-import { supportsAndroidAccountConfig } from './android-spider.mjs';
 import { readCatalog } from './sources.mjs';
 
 function normalized(value) {
@@ -8,7 +7,7 @@ function normalized(value) {
 export function mediaSearchSources(config) {
   return [
     ...config.lives.filter(source => source.url).map(source => ({ source, live: true })),
-    ...config.sites.filter(site => site.kind && !supportsAndroidAccountConfig(site)).map(source => ({ source, live: false })),
+    ...config.sites.filter(site => site.kind).map(source => ({ source, live: false })),
   ];
 }
 
@@ -43,17 +42,14 @@ export async function searchSubscription(config, { keyword, signal }, channelsFo
     }
   }
 
-  async function worker(queue) {
-    while (!signal.aborted && queue.length) {
-      const result = await searchSource(queue.shift());
+  async function worker() {
+    while (!signal.aborted && sources.length) {
+      const result = await searchSource(sources.shift());
       if (!signal.aborted) await emit(result);
     }
   }
 
-  // FongMi shares one crawler runtime. Submit one job at a time so playback can join the queue.
-  const android = sources.filter(({ source }) => source.kind === 'android');
-  const other = sources.filter(({ source }) => source.kind !== 'android');
-  await Promise.all([worker(android), ...Array.from({ length: Math.min(4, other.length) }, () => worker(other))]);
+  await Promise.all(Array.from({ length: Math.min(4, sources.length) }, () => worker()));
   if (!signal.aborted) await emit({ type: 'done' });
 }
 

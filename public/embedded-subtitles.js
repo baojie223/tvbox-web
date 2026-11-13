@@ -1,3 +1,24 @@
+const managedTracks = new WeakSet();
+const retiredTracks = new WeakSet();
+
+export function managedSubtitle(video, label, language = '') {
+  const track = video.addTextTrack('subtitles', label, language);
+  managedTracks.add(track);
+  track.mode = 'hidden';
+  return { track, remove() {
+    retiredTracks.add(track);
+    track.mode = 'hidden';
+    for (const cue of Array.from(track.cues ?? [])) track.removeCue(cue);
+    track.mode = 'disabled';
+    video.textTracks.dispatchEvent(new Event('change'));
+  } };
+}
+
+export function visibleSubtitleTrack(track, hls) {
+  return !retiredTracks.has(track) && (!hls || managedTracks.has(track)) &&
+    ['subtitles', 'captions'].includes(track.kind);
+}
+
 function cueTime(value) {
   return value.split(':').reduce((seconds, part) => seconds * 60 + Number(part), 0);
 }
@@ -5,16 +26,10 @@ function cueTime(value) {
 export function embeddedSubtitles(video, subtitles, signal) {
   const preferred = subtitles.findIndex(track => track.lang === 'zh-Hans');
   return subtitles.map(({ lang, label }, index) => {
-    const element = document.createElement('track');
-    element.kind = 'subtitles';
-    element.srclang = lang;
-    element.label = label;
-    element.default = index === (preferred === -1 ? 0 : preferred);
-    video.append(element);
-    const track = element.track;
-    track.mode = element.default ? 'showing' : 'hidden';
-    // A hidden track can collect cues before the viewer switches to it.
-    signal.addEventListener('abort', () => element.remove(), { once: true });
+    const entry = managedSubtitle(video, label, lang);
+    const track = entry.track;
+    track.mode = index === (preferred === -1 ? 0 : preferred) ? 'showing' : 'hidden';
+    signal.addEventListener('abort', () => entry.remove(), { once: true });
     const seen = new Set();
     return () => {
       const decoder = new TextDecoder();

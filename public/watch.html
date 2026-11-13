@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>正在播放 · 放映室</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/watch.css">
+  <script defer src="/hls.js"></script>
+  <script type="module" src="/watch.js"></script>
+</head>
+<body>
+  <main class="watch-page">
+    <header class="watch-header">
+      <a id="back-library" class="outline account-link" href="/">← 返回片库</a>
+      <div><h1 id="player-title">放映室</h1><p id="player-subtitle"></p></div>
+    </header>
+    <section class="watch-stage" id="watch-stage" aria-label="播放器">
+      <div class="watch-main">
+        <div id="screen" class="screen"><video id="video" controls playsinline preload="metadata"></video></div>
+        <div id="player-feedback" class="feedback" role="status"></div>
+        <div id="buffer-help" class="watch-toolbar" hidden></div>
+        <div class="watch-toolbar">
+          <button type="button" class="outline" id="web-fullscreen" aria-pressed="false">网页全屏</button>
+          <button type="button" class="outline" id="system-fullscreen">系统全屏</button>
+          <button type="button" class="outline" id="episode-panel" aria-controls="watch-sidebar" aria-expanded="true">选集</button>
+          <label>字幕 <select id="subtitle-track" aria-label="字幕轨道"><option value="">关闭</option></select></label>
+          <label id="cloud-subtitle-control" hidden>网盘字幕 <select id="cloud-subtitle" aria-label="网盘字幕"><option value="">选择字幕文件</option></select></label>
+          <details class="subtitle-settings"><summary class="outline">字幕设置</summary>
+            <div class="subtitle-settings-popover">
+              <label>字号 <select id="subtitle-size"><option value="small">小</option><option value="medium">中</option><option value="large">大</option></select></label>
+              <label>偏移（秒） <input id="subtitle-offset" type="number" min="-30" max="30" step="0.25" value="0"></label>
+            </div>
+          </details>
+          <label class="outline watch-upload">外挂字幕<input type="file" id="subtitle-file" accept=".srt,.vtt,.ass,.ssa"></label>
+          <label id="quality-control" hidden>清晰度 <select id="quality" aria-label="清晰度"></select></label>
+        </div>
+      </div>
+      <aside id="watch-sidebar" class="watch-sidebar">
+        <h2>播放线路</h2><div id="lines" class="chips" aria-label="播放线路"></div>
+        <h2>选集</h2>
+        <div class="watch-toolbar">
+          <button type="button" id="previous-episode" class="outline" disabled>上一集</button>
+          <button type="button" id="next-episode" class="outline" disabled>下一集</button>
+          <label><input type="checkbox" id="autoplay-next" checked> 连播</label>
+        </div>
+        <label id="group-control" hidden>分组 <select id="episode-group" aria-label="集数分组"></select></label>
+        <div id="episodes" class="chips" aria-label="选集"></div>
+      </aside>
+    </section>
+    <p id="player-description" class="description" hidden></p>
+  </main>
+</body>
+</html>

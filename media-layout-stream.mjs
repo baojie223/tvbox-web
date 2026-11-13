@@ -11,9 +11,9 @@ export async function sendLayoutMedia(url, options, layout, req, res) {
   const total = layout.length + layout.offset;
   const lastByte = start => Math.min(start + chunkSize - 1, range.end);
 
-  async function part(start, end) {
+  async function part(start, end, signal = options.signal) {
     const { response } = await upstream(url, {
-      ...options, headers: { ...options.headers, range: `bytes=${start}-${end}` },
+      ...options, signal, headers: { ...options.headers, range: `bytes=${start}-${end}` },
     });
     if (response.statusCode === 206 && response.headers['content-range'] === `bytes ${start}-${end}/${total}`) {
       return { response };
@@ -27,6 +27,8 @@ export async function sendLayoutMedia(url, options, layout, req, res) {
   const first = await part(range.start, head ? range.start : lastByte(range.start));
   if (!first.response) return res.writeHead(first.status).end();
   let current = first.response;
+  let prefetched;
+  const nextRequest = new AbortController();
   try {
     res.setHeader('Content-Type', layout.type);
     res.setHeader('Accept-Ranges', 'bytes');
@@ -37,9 +39,16 @@ export async function sendLayoutMedia(url, options, layout, req, res) {
     const source = Readable.from((async function* () {
       for (let start = range.start; start <= range.end; start += chunkSize) {
         if (!current) {
-          const next = await part(start, lastByte(start));
-          if (!next.response) throw new Error(`原画分段请求失败（HTTP ${next.status}）。`);
-          current = next.response;
+          const result = await prefetched;
+          prefetched = undefined;
+          if (result.error) throw result.error;
+          if (!result.response) throw new Error(`原画分段请求失败（HTTP ${result.status}）。`);
+          current = result.response;
+        }
+        const following = start + chunkSize;
+        if (following <= range.end) {
+          const signal = options.signal ? AbortSignal.any([options.signal, nextRequest.signal]) : nextRequest.signal;
+          prefetched = part(following, lastByte(following), signal).catch(error => ({ error }));
         }
         yield* current;
         current = undefined;
@@ -47,6 +56,8 @@ export async function sendLayoutMedia(url, options, layout, req, res) {
     })());
     await pipeline(source, res);
   } finally {
+    nextRequest.abort();
     current?.destroy();
+    if (prefetched) (await prefetched).response?.destroy();
   }
 }

@@ -6,7 +6,6 @@
   <meta name="color-scheme" content="dark">
   <title>放映室 · TVBox 播放器</title>
   <link rel="stylesheet" href="/styles.css">
-  <script defer src="/hls.js"></script>
   <script type="module" src="/app.js"></script>
 </head>
 <body>
@@ -44,6 +43,7 @@
           <h1 id="heading">点播片库</h1>
           <p id="hero-summary" aria-live="polite">正在连接订阅…</p>
           <a id="quark-login-link" class="outline account-link" href="/quark-login" target="_blank" rel="noopener" hidden>夸克扫码登录</a>
+          <a id="baidu-login-link" class="outline account-link" href="/baidu-login" target="_blank" rel="noopener" hidden>百度网盘扫码登录</a>
         </div>
       </section>
       <section class="library" aria-labelledby="library-heading" aria-busy="true">
@@ -87,20 +87,5 @@
     </details>
   </dialog>
 
-  <dialog id="account-dialog" class="config-dialog" aria-labelledby="account-title">
-    <div class="dialog-heading"><h2 id="account-title">扫码配置</h2><button class="close" type="button" data-close="account-dialog" aria-label="关闭扫码配置">×</button></div>
-    <p id="account-feedback" class="feedback" role="status"></p>
-    <a id="account-link" class="primary account-link" target="_blank" rel="noopener noreferrer" hidden>打开配置页</a>
-    <button id="account-retry" class="outline" type="button" hidden>重试</button>
-  </dialog>
-
-  <dialog id="player-dialog" class="player-dialog">
-    <div class="dialog-heading"><div><h2 id="player-title">播放器</h2><p id="player-subtitle" hidden></p></div><button class="close" type="button" data-close="player-dialog" aria-label="关闭播放器">×</button></div>
-    <div id="screen" class="screen" hidden><video id="video" controls playsinline preload="metadata"></video></div>
-    <div id="player-feedback" class="feedback" role="status"></div>
-    <div id="lines" class="chips" aria-label="播放线路" hidden></div>
-    <div id="episodes" class="chips" aria-label="选集" hidden></div>
-    <p id="player-description" class="description" hidden></p>
-  </dialog>
 </body>
 </html>

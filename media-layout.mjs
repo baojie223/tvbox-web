@@ -3,15 +3,16 @@ import { upstream } from './upstream.mjs';
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 const ebmlSignature = Buffer.from('1a45dfa3', 'hex');
 
-export async function inspectMediaLayout(url, headers, signal) {
+export async function inspectMediaLayout(url, headers, signal, { allowRedirect } = {}) {
   const timeout = AbortSignal.timeout(10_000);
   const { response } = await upstream(url, {
+    allowRedirect,
     headers: { ...headers, range: 'bytes=0-31' },
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   try {
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw new Error(`夸克媒体服务器返回 HTTP ${response.statusCode}，请重试以重新取流。`);
+      throw new Error(`原画媒体服务器返回 HTTP ${response.statusCode}，请重试以重新取流。`);
     }
     let prefix = Buffer.alloc(0);
     for await (const chunk of response) {
@@ -19,10 +20,18 @@ export async function inspectMediaLayout(url, headers, signal) {
       if (prefix.length >= 12) break;
     }
     const offset = prefix.subarray(0, 8).equals(pngSignature) ? 8 : 0;
-    if (!prefix.subarray(offset, offset + 4).equals(ebmlSignature)) return undefined;
     const range = /^bytes 0-\d+\/(\d+)$/.exec(response.headers['content-range'] ?? '');
     const length = Number(range?.[1]) - offset;
-    if (response.statusCode !== 206 || !Number.isSafeInteger(length) || length <= 0) {
+    const supportsRanges = response.statusCode === 206 && Number.isSafeInteger(length) && length > 0;
+
+    // Some Quark download URLs serve long ranges much more slowly than short ranges.
+    // A verified MP4 range lets the existing proxy read the file in bounded chunks.
+    if (prefix.subarray(4, 8).toString('ascii') === 'ftyp') {
+      return supportsRanges ? { offset: 0, length, type: 'video/mp4' } : undefined;
+    }
+
+    if (!prefix.subarray(offset, offset + 4).equals(ebmlSignature)) return undefined;
+    if (!supportsRanges) {
       throw new Error('媒体服务器未提供可用的字节范围，无法读取 Matroska 原画。');
     }
     return { offset, length, type: 'video/x-matroska' };

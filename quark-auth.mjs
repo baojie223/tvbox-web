@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import QRCode from 'qrcode';
 import { loadQuarkSession, removeQuarkSession, saveQuarkSession } from './quark-store.mjs';
 
-export const quarkLoginEnabled = process.env.TVBOX_HUAJUAN_NODE === '1';
 const quarkOrigin = 'https://pan.quark.cn';
 const pcOrigin = 'https://drive-pc.quark.cn';
 const desktop = { pr: 'ucpro', fr: 'pc', sys: 'win32' };
@@ -49,7 +48,7 @@ export function quarkAccount(id) {
 }
 
 export async function restoreQuarkAccount() {
-  if (!quarkLoginEnabled) return;
+  if (process.platform !== 'win32') return;
   try {
     account = await loadQuarkSession();
   } catch {
@@ -70,7 +69,7 @@ export function clearQuarkAccount(id) {
   }
   return changeAccount(async () => {
     if (id !== undefined && account?.id !== id) return;
-    if (quarkLoginEnabled) {
+    if (process.platform === 'win32') {
       try { await removeQuarkSession(); }
       catch { throw new Error('无法清除本机保存的夸克会话，请重试。'); }
     }
@@ -129,7 +128,7 @@ async function checkChallenge(current) {
     return await changeAccount(async () => {
       if (challenge !== current) return { state: 'expired' };
       const next = { id: randomUUID(), cookie };
-      if (quarkLoginEnabled) {
+      if (process.platform === 'win32') {
         try { await saveQuarkSession(next); }
         catch { throw new Error('夸克已确认扫码，但本机无法保存会话，请重试。'); }
       }

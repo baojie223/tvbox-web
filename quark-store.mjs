@@ -9,13 +9,14 @@ function sessionFile() {
   return join(directory, 'TVBoxWeb', 'quark-session.dpapi');
 }
 
-function dpapi(method, bytes) {
+function dpapi(method, bytes, provider) {
+  if (!['Quark', 'Baidu'].includes(provider)) throw new Error('无效的网盘类型。');
   const executable = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = `
     $ErrorActionPreference = 'Stop'
     Add-Type -AssemblyName System.Security
     $data = [Convert]::FromBase64String([Console]::In.ReadToEnd())
-    $purpose = [Text.Encoding]::UTF8.GetBytes('TVBoxWeb/QuarkSession/v1')
+    $purpose = [Text.Encoding]::UTF8.GetBytes('TVBoxWeb/${provider}Session/v1')
     $result = [Security.Cryptography.ProtectedData]::${method}($data, $purpose, [Security.Cryptography.DataProtectionScope]::CurrentUser)
     [Console]::Out.Write([Convert]::ToBase64String($result))
   `;
@@ -36,7 +37,7 @@ function dpapi(method, bytes) {
   });
 }
 
-export async function loadQuarkSession(file = sessionFile()) {
+export async function loadQuarkSession(file = sessionFile(), provider = 'Quark') {
   let encrypted;
   try {
     encrypted = await readFile(file);
@@ -44,15 +45,15 @@ export async function loadQuarkSession(file = sessionFile()) {
     if (error.code === 'ENOENT') return undefined;
     throw error;
   }
-  const { id, cookie, version } = JSON.parse((await dpapi('Unprotect', encrypted)).toString('utf8'));
+  const { id, cookie, version } = JSON.parse((await dpapi('Unprotect', encrypted, provider)).toString('utf8'));
   if (version !== 1 || typeof id !== 'string' || !id || typeof cookie !== 'string' || !cookie || /[\r\n]/.test(cookie)) {
-    throw new Error('已保存的夸克会话格式无效。');
+    throw new Error('已保存的网盘会话格式无效。');
   }
   return { id, cookie };
 }
 
-export async function saveQuarkSession({ id, cookie }, file = sessionFile()) {
-  const encrypted = await dpapi('Protect', Buffer.from(JSON.stringify({ version: 1, id, cookie })));
+export async function saveQuarkSession({ id, cookie }, file = sessionFile(), provider = 'Quark') {
+  const encrypted = await dpapi('Protect', Buffer.from(JSON.stringify({ version: 1, id, cookie })), provider);
   await mkdir(dirname(file), { recursive: true });
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {

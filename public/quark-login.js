@@ -20,7 +20,7 @@ function loggedIn() {
   qr.removeAttribute('src');
   refresh.hidden = true;
   logout.hidden = false;
-  status.textContent = '已登录。会话已加密保存在本机，重启后会自动恢复。回到花卷试验版即可继续播放。';
+  status.textContent = '已登录。会话已加密保存在本机，重启后会自动恢复。回到播放器即可继续播放。';
 }
 
 function showError(error) {

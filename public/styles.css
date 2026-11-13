@@ -89,7 +89,7 @@ main { width: 100%; max-width: 1660px; padding: 30px 34px 48px; margin: 0 auto; 
 .chips button[aria-pressed="true"] { color: var(--accent); border-color: #396453; background: #172b24; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 12px; }
 .grid.vod { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }
-.card { min-width: 0; text-align: left; border-radius: 10px; overflow: hidden; padding: 0; background: #121c1d; border: 1px solid #243638; }
+.card { display:block; color:inherit; text-decoration:none; min-width: 0; text-align: left; border-radius: 10px; overflow: hidden; padding: 0; background: #121c1d; border: 1px solid #243638; }
 .card:hover { border-color: #4b8a73; background: #182927; }
 .card-art { position: relative; display: grid; place-items: center; overflow: hidden; aspect-ratio: 2.6; background: radial-gradient(ellipse at 50% 140%, #2b554c, transparent 80%), #18292c; }
 .card:nth-child(3n+2) .card-art { background: radial-gradient(ellipse at 50% 130%, #3e4c60, transparent 85%), #18262b; }
@@ -110,7 +110,6 @@ main { width: 100%; max-width: 1660px; padding: 30px 34px 48px; margin: 0 auto; 
 dialog { padding: 22px; margin: auto; border: 1px solid #384f4c; border-radius: 14px; background: #111c1d; color: inherit; max-width: calc(100vw - 24px); max-height: calc(100dvh - 32px); box-shadow: 0 15px 80px #000a; }
 dialog::backdrop { background: #060c0cd4; }
 .config-dialog { width: 560px; }
-.player-dialog { width: 910px; }
 .dialog-heading { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin-bottom: 14px; }
 .dialog-heading h2 { font-size: 23px; overflow-wrap: anywhere; }
 .dialog-heading p, .description { color: var(--muted); margin-top: 3px; }
@@ -123,7 +122,7 @@ dialog::backdrop { background: #060c0cd4; }
 .account-link:not([hidden]) { display: inline-block; text-decoration: none; }
 .quark-auth { max-width: 560px; }
 .quark-auth img:not([hidden]) { display: block; margin: 20px 0; }
-#quark-login-link { margin-top: 12px; }
+#quark-login-link, #baidu-login-link { margin-top: 12px; }
 .feedback { color: var(--muted); margin: 10px 0; }
 .feedback:empty { display: none; }
 .feedback.error { color: #ffb6a8; }
@@ -134,7 +133,6 @@ details ul { max-height: 210px; overflow-y: auto; padding: 0 0 0 20px; }
 details li { padding: 3px 0; }
 .screen { width: 100%; background: #050808; border-radius: 10px; overflow: hidden; }
 .screen video { display: block; width: 100%; max-height: min(58dvh, 525px); aspect-ratio: 16 / 9; }
-.player-dialog .chips { margin: 12px 0 0; }
 .description { margin-top: 14px; white-space: pre-line; }
 
 @media (max-width: 760px) {

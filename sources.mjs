@@ -1,22 +1,77 @@
+import { readBaiduEpisode } from './baidu-media.mjs';
 import { load } from 'cheerio';
 import { parse } from 'jsonc-parser';
-import { androidSpiderEnabled, readAndroidCatalog, readAndroidDetail, readAndroidEpisode } from './android-spider.mjs';
-import { readBiliCatalog, readBiliDetail, readBiliEpisode } from './bilibili.mjs';
-import { readHuajuanCatalog, readHuajuanDetail, readHuajuanEpisode } from './huajuan.mjs';
-import { androidProxyAddress, httpUrl, isPublicUrl, readRemote } from './upstream.mjs';
+import { readHuajuanCatalog, readHuajuanDetail } from './huajuan.mjs';
+import { macCmsSite } from './maccms.mjs';
+import { readJutouCatalog, readJutouDetail } from './jutou.mjs';
+import { readQuarkEpisode } from './quark-media.mjs';
+import { httpUrl, isPublicUrl, readRemote } from './upstream.mjs';
+import { readWoggCatalog, readWoggDetail } from './wogg.mjs';
+import { readYidongCatalog, readYidongDetail } from './yidong.mjs';
 
 export const defaultConfig = 'http://new.王二小放牛娃.top';
-export const bridgeSubscriptions = [defaultConfig, 'http://www.饭太硬.net/tv'];
-const bridgeUrls = new Set(bridgeSubscriptions.map(input => new URL(input).href));
-const huajuanNode = process.env.TVBOX_HUAJUAN_NODE === '1';
-const subscriptionHeaders = { 'user-agent': 'okhttp/4.12.0' };
-const rabbitOrigin = 'https://www.tuxiaobei.com';
-const rabbitHeaders = {
-  'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1',
+const nodeSites = new Map([
+  ['csp_AiNewHuaJuanGuard', 'huajuan'],
+  ['csp_AiNewWoggGuard', 'wogg'],
+  ['csp_AiNewLaBiGuard', 'labi'],
+  ['csp_AiNewShanDianGuard', 'shandian'],
+  ['csp_AiNewHuBanGuard', 'huban'],
+  ['csp_AiNewKuaiYingGuard', 'kuaiying'],
+  ['csp_AiNewYiDong4KGuard', 'yidong'],
+  ['csp_AiNewJuTouGuard', 'jutou'],
+]);
+
+// The netdisk-4K sites share one macCMS template; only the origin and category table differ.
+const netdiskSites = {
+  labi: macCmsSite({
+    label: '蜡笔4K',
+    origins: ['http://www.mmpanpan.site'],
+    categories: [
+      { id: '1', name: '蜡笔电影' }, { id: '2', name: '蜡笔剧集' }, { id: '3', name: '蜡笔动漫' },
+      { id: '4', name: '蜡笔综艺' }, { id: '5', name: '蜡笔短剧' }, { id: '24', name: '臻彩4K' },
+      { id: '29', name: '蜡笔臻彩' },
+    ],
+  }),
+  shandian: macCmsSite({
+    label: '闪电4K',
+    origins: ['http://shandian.blog'],
+    categories: [
+      { id: '1', name: '闪电电影' }, { id: '2', name: '闪电剧集' }, { id: '3', name: '闪电综艺' },
+      { id: '4', name: '闪电动漫' }, { id: '30', name: '闪电短剧' },
+    ],
+  }),
+  huban: macCmsSite({
+    label: '虎斑4K',
+    origins: ['http://103.40.14.172:16968'],
+    categories: [
+      { id: '1', name: '小虎斑风' }, { id: '2', name: '小虎斑花' }, { id: '3', name: '小虎斑雪' },
+      { id: '4', name: '小虎斑月' }, { id: '5', name: '小虎斑精' }, { id: '6', name: '小虎斑短' },
+      { id: '30', name: '115' },
+    ],
+  }),
+  kuaiying: macCmsSite({
+    label: '快影4K',
+    origins: ['http://103.40.14.172:12512', 'http://38.76.197.172:12521'],
+    categories: [
+      { id: '1', name: '梅' }, { id: '2', name: '兰' }, { id: '3', name: '竹' },
+      { id: '4', name: '菊' }, { id: '5', name: '精' }, { id: '6', name: '短' },
+    ],
+  }),
+  yidong: { readCatalog: readYidongCatalog, readDetail: readYidongDetail },
+  jutou: { readCatalog: readJutouCatalog, readDetail: readJutouDetail },
 };
-const rabbitCategories = ['儿歌', '故事', '国学', '启蒙'].map((name, index) => ({
-  id: ['2', '3', '4', '25'][index], name,
-}));
+
+const quarkKinds = new Set(['huajuan', 'wogg', 'labi', 'shandian', 'huban', 'kuaiying', 'jutou']);
+
+export function isQuarkSource(site) {
+  return quarkKinds.has(site.kind);
+}
+const subscriptionHeaders = { 'user-agent': 'okhttp/4.12.0' };
+// 哔哩哔哩和少儿、小学一类的内容不再展示：订阅里即使出现也直接剔除。
+const hiddenSourcePattern = /(哔哩|bilibili|少儿|小学|儿歌|幼儿|儿童|初中|高中|课堂)/i;
+function hiddenSource(name, kind) {
+  return kind === 'bilibili' || hiddenSourcePattern.test(String(name ?? ''));
+}
 
 function address(value, base) {
   if (typeof value !== 'string' || !value.trim()) return '';
@@ -47,40 +102,20 @@ export function parseConfig(bytes) {
   return data;
 }
 
-function siteKind(site, url, biliConfig) {
-  if (Number(site.type) === 3 && site.api === 'csp_BiliGuard' && biliConfig) return 'bilibili';
-  if (Number(site.type) === 3 && typeof site.ext === 'string' && /\/兔小贝\.js$/i.test(decodeURI(site.ext))) return 'rabbit';
+function siteKind(site, url) {
   if (Number(site.type) === 0 && url) return 'xml';
   if (Number(site.type) === 1 && url) return 'json';
   return '';
-}
-
-function androidBinding(entry, jar, base) {
-  if (Number(entry.type) !== 3 || typeof entry.api !== 'string') return null;
-  const [file, ...checksum] = String(entry.jar || jar || '').split(';');
-  const androidJar = file ? [address(file, base), ...checksum].join(';') : '';
-  const java = /^csp_[\w$]+$/.test(entry.api);
-  const androidApi = java ? entry.api : githubRaw(address(entry.api, base));
-  if (java ? !androidJar || androidJar.startsWith(';') : !androidApi || !/\.js$/i.test(new URL(androidApi).pathname)) return null;
-  const ext = entry.ext;
-  const androidExt = typeof ext === 'string' ? (/^\.\.?\//.test(ext) ? address(ext, base) : java ? ext : githubRaw(ext)) : ext == null ? '' : JSON.stringify(ext);
-  return { androidApi, androidJar, androidExt };
 }
 
 export async function readConfig(input) {
   const { bytes, url } = await readRemote(httpUrl(input), subscriptionHeaders);
   const raw = parseConfig(bytes);
   const subscription = httpUrl(input).href;
-  const allowAndroid = androidSpiderEnabled && bridgeUrls.has(subscription);
-  const androidParsers = allowAndroid ? (raw.parses ?? []).flatMap(entry => {
-    const endpoint = Number(entry?.type) === 1 && address(entry.url, url);
-    return endpoint && endpoint.endsWith('=') ? [{ url: endpoint, headers: playbackHeaders(entry.ext?.header) }] : [];
-  }) : [];
-  const lives = (raw.lives ?? []).filter(Boolean).map((entry, index) => {
-    const proxy = allowAndroid ? androidProxyAddress(entry.url, url) : '';
+  const lives = (raw.lives ?? []).filter(Boolean).filter(entry => !hiddenSource(entry.name)).map((entry, index) => {
     return {
-      id: String(index), name: String(entry.name || `直播源 ${index + 1}`),
-      url: proxy || address(entry.url, url), androidProxy: Boolean(proxy),
+      id: String(index), key: String(entry.name || ''), name: String(entry.name || `直播源 ${index + 1}`),
+      url: address(entry.url, url),
       headers: {
         ...playbackHeaders(entry.header),
         ...playbackHeaders({ 'user-agent': entry.ua, referer: entry.referer, origin: entry.origin }),
@@ -89,19 +124,15 @@ export async function readConfig(input) {
   });
   const sites = (raw.sites ?? []).filter(Boolean).map((entry, index) => {
     const api = address(entry.api, url);
-    const biliConfig = address(entry.ext?.json, url);
     let kind = '';
-    try { kind = siteKind(entry, api, biliConfig); } catch { /* A malformed rule only affects this site. */ }
-    if (huajuanNode && subscription === new URL(defaultConfig).href && entry.api === 'csp_AiNewHuaJuanGuard') kind = 'huajuan';
-    const binding = !kind && allowAndroid ? androidBinding(entry, raw.spider, url) : null;
-    if (binding) kind = 'android';
+    try { kind = siteKind(entry, api); } catch { /* A malformed rule only affects this site. */ }
+    if (subscription === new URL(defaultConfig).href) kind = nodeSites.get(entry.api) ?? kind;
     return {
-      id: String(index), name: String(entry.name || `点播源 ${index + 1}`), kind, api, biliConfig,
-      ...binding, androidParsers: binding ? androidParsers : undefined,
-      searchable: kind === 'rabbit' || Number(entry.searchable ?? 1) !== 0,
-      reason: String(entry.api).startsWith('csp_') ? '需要 Android 爬虫' : '需要 TVBox 扩展运行时',
+      id: String(index), key: String(entry.key || ''), name: String(entry.name || `点播源 ${index + 1}`), kind, api,
+      searchable: Number(entry.searchable ?? 1) !== 0,
+      reason: '需要 TVBox 扩展运行时',
     };
-  });
+  }).filter(item => !hiddenSource(item.name, item.kind));
   return { lives, sites };
 }
 
@@ -116,7 +147,7 @@ export function playbackHeaders(values = {}) {
   return headers;
 }
 
-export function parseChannels(text, base, androidProxy = false, defaults = {}) {
+export function parseChannels(text, base, defaults = {}) {
   const channels = new Map();
   const entries = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   let group = '未分组';
@@ -147,15 +178,14 @@ export function parseChannels(text, base, androidProxy = false, defaults = {}) {
       const item = info ?? { name: line.slice(0, comma).trim(), logo: '', group };
       const [rawUrl, options] = value.split('|', 2);
       if (options) Object.assign(headers, playbackHeaders(Object.fromEntries(new URLSearchParams(options))));
-      const proxy = androidProxy ? androidProxyAddress(rawUrl, base) : '';
-      const url = proxy || address(rawUrl, base);
+      const url = address(rawUrl, base);
       if (url && item.name) {
         const key = JSON.stringify([item.group, item.name]);
         if (!channels.has(key)) channels.set(key, { ...item, id: String(channels.size), lines: [] });
         const channel = channels.get(key);
         const mediaHeaders = Object.keys(headers).length ? headers : defaults;
         if (!channel.lines.some(line => line.url === url && JSON.stringify(line.headers) === JSON.stringify(mediaHeaders))) {
-          channel.lines.push({ url, headers: mediaHeaders, androidProxy: Boolean(proxy) });
+          channel.lines.push({ url, headers: mediaHeaders });
         }
       }
       info = undefined;
@@ -166,54 +196,14 @@ export function parseChannels(text, base, androidProxy = false, defaults = {}) {
 }
 
 export async function readChannels(live) {
-  const { bytes, url } = await readRemote(live.url, live.headers, { androidProxy: live.androidProxy }).catch(error => {
+  const { bytes, url } = await readRemote(live.url, live.headers).catch(error => {
     const original = githubRaw(live.url);
     if (original === live.url) throw error;
     return readRemote(original, live.headers);
   });
-  const channels = parseChannels(bytes.toString('utf8'), url, live.androidProxy, live.headers);
+  const channels = parseChannels(bytes.toString('utf8'), url, live.headers);
   if (!channels.length) throw new Error('此清单没有可播放的 HTTP 频道。');
   return channels;
-}
-
-async function rabbitPage(path) {
-  return (await readRemote(new URL(path, rabbitOrigin), rabbitHeaders)).bytes.toString('utf8');
-}
-
-function rabbitResults(html) {
-  const $ = load(html);
-  return $('.list-con .items').toArray().flatMap(item => {
-    const id = $(item).find('a[href]').first().attr('href')?.match(/\/play\/(\d+)/)?.[1];
-    if (!id) return [];
-    return [{
-      id, title: $(item).find('.text').first().text().trim(),
-      image: address($(item).find('mip-img, img').first().attr('src'), rabbitOrigin),
-      subtitle: $(item).find('.time').first().text().trim(),
-    }];
-  });
-}
-
-async function rabbitCatalog({ search, page, category }) {
-  if (search) return { categories: rabbitCategories, items: rabbitResults(await rabbitPage(`/search/${encodeURIComponent(search)}`)), more: false };
-  const selected = rabbitCategories.find(item => item.id === category) ?? rabbitCategories[0];
-  const body = (await rabbitPage(`/list/mip-data?typeId=${selected.id}&page=${page}&callback=`)).trim();
-  const data = JSON.parse(body.replace(/^\(\s*|\s*\);?$/g, '')).data;
-  const items = (data?.items ?? []).map(item => ({
-    id: String(item.video_id), title: item.name, image: address(item.image, rabbitOrigin), subtitle: item.duration_string,
-  }));
-  const pageCount = Number(data?.page_count ?? data?.pageCount ?? data?.total_page);
-  return { categories: rabbitCategories, items, more: Number.isFinite(pageCount) ? page < pageCount : items.length > 0 };
-}
-
-async function rabbitDetail(id) {
-  if (!/^\d+$/.test(id)) throw new Error('无效的视频编号。');
-  const $ = load(await rabbitPage(`/play/${id}`));
-  const url = address($('#videoWrap').attr('video-src'), rabbitOrigin);
-  if (!url) throw new Error('这个视频当前没有可播放的直链。');
-  return {
-    title: $('h1').first().text().trim() || $('title').text().trim(),
-    lines: [{ name: '官方线路', episodes: [{ name: '播放', url, headers: { ...rabbitHeaders, referer: `${rabbitOrigin}/` } }] }],
-  };
 }
 
 async function collection(site, params) {
@@ -232,9 +222,8 @@ async function collection(site, params) {
 
 export async function readCatalog(site, query, signal) {
   if (site.kind === 'huajuan') return readHuajuanCatalog(query, signal);
-  if (site.kind === 'rabbit') return rabbitCatalog(query);
-  if (site.kind === 'bilibili') return readBiliCatalog(site, query);
-  if (site.kind === 'android') return readAndroidCatalog(site, query, undefined, signal);
+  if (site.kind === 'wogg') return readWoggCatalog(query, signal);
+  if (netdiskSites[site.kind]) return netdiskSites[site.kind].readCatalog(query, signal);
   const params = { ac: 'list', pg: query.page, t: query.search ? '' : query.category, wd: query.search };
   const result = await collection(site, params);
   let entries = result.list ?? [];
@@ -251,9 +240,8 @@ export async function readCatalog(site, query, signal) {
 
 export async function readDetail(site, id, signal) {
   if (site.kind === 'huajuan') return readHuajuanDetail(id, signal);
-  if (site.kind === 'rabbit') return rabbitDetail(id);
-  if (site.kind === 'bilibili') return readBiliDetail(id);
-  if (site.kind === 'android') return readAndroidDetail(site, id, undefined, signal);
+  if (site.kind === 'wogg') return readWoggDetail(id, signal);
+  if (netdiskSites[site.kind]) return netdiskSites[site.kind].readDetail(id, signal);
   const data = await collection(site, { ac: site.kind === 'xml' ? 'videolist' : 'detail', ids: id });
   const item = data.list?.[0];
   if (!item) throw new Error('片源没有返回这部影片。');
@@ -272,12 +260,8 @@ export async function readDetail(site, id, signal) {
   return { title: item.vod_name, description, subtitle: [item.vod_year, item.type_name || item.vod_type].filter(Boolean).join(' · '), lines };
 }
 
-export async function readEpisode(site, id, signal) {
-  if (site.kind === 'huajuan') return readHuajuanEpisode(id, signal);
-  if (site.kind === 'bilibili') return readBiliEpisode(id);
-  if (site.kind === 'android') {
-    const episode = await readAndroidEpisode(site, id, undefined, signal);
-    return { ...episode, headers: playbackHeaders(episode.headers) };
-  }
+export async function readEpisode(site, id, signal, quality) {
+  if (['labi', 'shandian', 'huban', 'kuaiying', 'jutou'].includes(site.kind) && id.startsWith('baidu:')) return readBaiduEpisode(id, signal, quality);
+  if (isQuarkSource(site)) return readQuarkEpisode(id, signal);
   throw new Error('这条线路没有单独的分集播放接口。');
 }

@@ -30,42 +30,6 @@ export function isPublicUrl(url) {
   return family ? publicAddress(host, family) : host.includes('.') && !host.endsWith('.localhost');
 }
 
-const androidProxyPort = Number(process.env.TVBOX_ANDROID_PORT);
-const unsetAndroidProxyPort = /^(http:\/\/(?:localhost|127\.0\.0\.1|10\.0\.2\.16)):-1(?=\/proxy(?:[?#]|$))/i;
-
-export function isAndroidProxyUrl(url) {
-  return url.protocol === 'http:' && url.hostname === '127.0.0.1' && Number(url.port) === androidProxyPort && url.pathname === '/proxy';
-}
-
-export function androidProxyAddress(value, base) {
-  if (!Number.isInteger(androidProxyPort) || androidProxyPort < 1 || androidProxyPort > 65535) return '';
-  try {
-    // Some crawlers use -1 for the local port when called through the test API.
-    const input = typeof value === 'string'
-      ? value.trim().replace(unsetAndroidProxyPort, '$1:9978')
-      : value;
-    const url = httpUrl(input, base);
-    if (isAndroidProxyUrl(url)) return url.href;
-    if (url.protocol !== 'http:' || url.port !== '9978' || url.pathname !== '/proxy' || !['localhost', '127.0.0.1', '10.0.2.16'].includes(url.hostname)) return '';
-    url.host = `127.0.0.1:${androidProxyPort}`;
-    return url.href;
-  } catch { return ''; }
-}
-
-export function androidPlaylistAddress(value) {
-  if (typeof value !== 'string' || !unsetAndroidProxyPort.test(value.trim())) return '';
-  const proxy = androidProxyAddress(value);
-  if (!proxy) return '';
-  const params = new URL(proxy).searchParams;
-  if (params.size !== 2 || params.get('do') !== 'm3u8' || !params.get('url')) return '';
-  try {
-    const url = httpUrl(params.get('url'));
-    return isPublicUrl(url) ? url.href : '';
-  } catch {
-    return '';
-  }
-}
-
 function publicLookup(host, options, callback) {
   lookup(host, { ...options, all: true }, (error, addresses) => {
     if (error) return callback(error);
@@ -76,9 +40,9 @@ function publicLookup(host, options, callback) {
   });
 }
 
-export async function upstream(value, { headers = {}, signal, androidProxy = false } = {}, redirects = 0) {
+export async function upstream(value, { headers = {}, signal, allowRedirect } = {}, redirects = 0) {
   const url = httpUrl(value);
-  if (!isPublicUrl(url) && !(androidProxy && isAndroidProxyUrl(url))) throw new Error('该线路需要本机或内网服务。');
+  if (!isPublicUrl(url)) throw new Error('该线路需要本机或内网服务。');
   const transport = url.protocol === 'https:' ? https : http;
   const connect = () => new Promise((resolve, reject) => {
     const request = transport.get(url, {
@@ -99,10 +63,11 @@ export async function upstream(value, { headers = {}, signal, androidProxy = fal
     response.destroy();
     if (redirects >= 5) throw new Error('片源跳转次数过多。');
     const next = httpUrl(response.headers.location, url);
+    if (allowRedirect && !allowRedirect(next)) throw new Error('媒体服务返回了不受支持的跳转地址。');
     const nextHeaders = next.origin === url.origin
       ? headers
       : Object.fromEntries(Object.entries(headers).filter(([key]) => !['cookie', 'authorization'].includes(key.toLowerCase())));
-    return upstream(next, { headers: nextHeaders, signal, androidProxy }, redirects + 1);
+    return upstream(next, { headers: nextHeaders, signal, allowRedirect }, redirects + 1);
   }
   return { response, url };
 }
@@ -118,11 +83,11 @@ export async function readBody(response, maxBytes = 4 * 1024 * 1024) {
   return Buffer.concat(chunks);
 }
 
-export async function readRemote(url, headers = {}, { timeout = 18_000, androidProxy = false, signal: parentSignal } = {}) {
+export async function readRemote(url, headers = {}, { timeout = 18_000, signal: parentSignal } = {}) {
   const deadline = AbortSignal.timeout(timeout);
   const signal = parentSignal ? AbortSignal.any([parentSignal, deadline]) : deadline;
   try {
-    const { response, url: finalUrl } = await upstream(url, { headers, signal, androidProxy });
+    const { response, url: finalUrl } = await upstream(url, { headers, signal });
     if (response.statusCode >= 400) {
       response.destroy();
       throw new Error(`片源返回 HTTP ${response.statusCode}。`);

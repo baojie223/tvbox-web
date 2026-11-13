@@ -6,28 +6,24 @@ test('search streams source-specific results across live and on-demand media', a
   const config = {
     lives: [{ id: '0', name: '直播源', url: 'https://example.com/list' }],
     sites: [
-      { id: '0', name: '站一', kind: 'android', searchable: true },
-      { id: '1', name: '站二', kind: 'android', searchable: false },
+      { id: '0', name: '站一', kind: 'json', searchable: true },
+      { id: '1', name: '站二', kind: 'json', searchable: false },
       { id: '2', name: '站三', kind: 'json', searchable: true },
-      { id: '3', kind: 'android', androidApi: 'csp_PanConfigGuard' },
       { id: '4', kind: '' },
     ],
   };
   const events = [];
-  let runningAndroid = 0;
-  let unblockAndroid;
-  const gate = new Promise(resolve => { unblockAndroid = resolve; });
+  let unblockVod;
+  const gate = new Promise(resolve => { unblockVod = resolve; });
   await searchSubscription(config, { keyword: '测试', signal: new AbortController().signal }, async () => [
     { id: '1', name: '测试直播', lines: [{}] },
     { id: '2', name: '其他频道', lines: [{}] },
   ], event => {
     events.push(event);
-    if (event.live) unblockAndroid();
+    if (event.live) unblockVod();
   }, async (site, query) => {
     if (site.id === '2') throw new Error('fixture failure');
-    assert.equal(++runningAndroid, 1);
     await gate;
-    runningAndroid--;
     assert.equal(query.search, site.searchable ? '测试' : '');
     return { items: [{ id: '1', title: '测试' }, ...(site.searchable ? [] : [{ id: '2', title: '其他' }])] };
   });
@@ -39,26 +35,32 @@ test('search streams source-specific results across live and on-demand media', a
   assert.equal(batches[liveIndex].items[0].lineCount, 1);
   assert(liveIndex < batches.findIndex(batch => !batch.live && !batch.failed));
   const vod = batches.filter(batch => !batch.live);
-  assert.deepEqual(vod.filter(batch => !batch.failed).map(batch => [batch.source.id, batch.items.map(item => item.id)]), [
+  assert.deepEqual(vod.filter(batch => !batch.failed).map(batch => [batch.source.id, batch.items.map(item => item.id)]).sort(), [
     ['0', ['1']], ['1', ['1']],
   ]);
   assert.equal(vod.find(batch => batch.source.id === '1').homepage, true);
   assert.equal(vod.find(batch => batch.source.id === '2').failed, true);
 });
 
-test('canceling a search stops the Android queue after its active job', async () => {
+test('canceling a search stops the queue after its active jobs', async () => {
   const controller = new AbortController();
   const calls = [];
   const events = [];
-  const config = { lives: [], sites: ['first', 'second'].map(id => ({ id, kind: 'android', searchable: true })) };
+  const config = { lives: [], sites: Array.from({ length: 6 }, (_, id) => ({ id, kind: 'json', searchable: true })) };
+  let release;
+  const active = new Promise(resolve => { release = resolve; });
   await searchSubscription(config, { keyword: '测试', signal: controller.signal }, undefined, event => {
     events.push(event.type);
   }, async source => {
     calls.push(source.id);
-    controller.abort();
+    if (calls.length === 4) {
+      controller.abort();
+      release();
+    }
+    await active;
     return { items: [] };
   });
-  assert.deepEqual(calls, ['first']);
+  assert.deepEqual(calls, [0, 1, 2, 3]);
   assert.deepEqual(events, ['start']);
 });
 
