@@ -45,13 +45,30 @@ function movieStart(bytes) {
   return data.getInt32(list.start + 12) === -1 ? data.getUint32(list.start + 8) / timescale : 0;
 }
 
+export function supportsMobileStream(media) {
+  const type = mp4Type('avc1.4d401f', media.mobileAudio);
+  return [window.MediaSource, window.ManagedMediaSource].some(candidate => candidate?.isTypeSupported(type));
+}
+
+function mp4Type(codec, audio) {
+  return `video/mp4; codecs="${codec}${audio ? ', mp4a.40.2' : ''}"`;
+}
+
 export async function playCompatibleMedia(video, media, signal, play, fail, resume = 0) {
-  const { codec, audio, subtitles } = media.compatible;
-  const type = `video/mp4; codecs="${codec}${audio ? ', mp4a.40.2' : ''}"`;
-  if (!window.MediaSource?.isTypeSupported(type)) {
+  const mobile = media.mobileAudio !== undefined;
+  const { codec, audio, subtitles, duration } = mobile
+    ? { codec: 'avc1.4d401f', audio: media.mobileAudio, subtitles: [], duration: media.duration }
+    : media.compatible;
+  const type = mp4Type(codec, audio);
+  const Source = [window.MediaSource, window.ManagedMediaSource].find(candidate => candidate?.isTypeSupported(type));
+  if (!Source) {
     throw new Error('当前浏览器无法播放这条原画的 MP4 视频编码。');
   }
-  const source = new MediaSource();
+  const source = new Source();
+  if (Source === window.ManagedMediaSource) {
+    video.disableRemotePlayback = true;
+    signal.addEventListener('abort', () => { video.disableRemotePlayback = false; }, { once: true });
+  }
   const objectUrl = URL.createObjectURL(source);
   signal.addEventListener('abort', () => URL.revokeObjectURL(objectUrl), { once: true });
   const opened = waitFor(source, 'sourceopen', signal);
@@ -59,9 +76,9 @@ export async function playCompatibleMedia(video, media, signal, play, fail, resu
   play();
   await opened;
   const buffer = source.addSourceBuffer(type);
-  source.duration = media.compatible.duration;
+  source.duration = duration;
   const target = Number.isFinite(resume) && resume >= 1 && resume < source.duration - 2 ? resume : 0;
-  let resumePending = target > 0;
+  let resumePending = target > 0 ? target : null;
   const front = 45;
   const byteLimit = 96 * 1024 ** 2;
   const subtitleReaders = embeddedSubtitles(video, subtitles, signal);
@@ -69,6 +86,8 @@ export async function playCompatibleMedia(video, media, signal, play, fail, resu
   let request;
   let pending = Promise.resolve();
   let loadingStart = 0;
+  let seekTimer;
+  signal.addEventListener('abort', () => clearTimeout(seekTimer), { once: true });
 
   function load(start) {
     loadingStart = start;
@@ -80,12 +99,14 @@ export async function playCompatibleMedia(video, media, signal, play, fail, resu
       let appended = 0;
       active.throwIfAborted();
       if (buffer.updating) await waitFor(buffer, 'updateend', active);
-      buffer.abort();
+      if (source.readyState === 'open') buffer.abort();
       if (buffer.buffered.length) {
         buffer.remove(0, Infinity);
         await waitFor(buffer, 'updateend', active);
       }
-      const response = await fetch(`${media.url}?start=${start}`, { signal: active });
+      const query = new URLSearchParams({ start });
+      if (mobile) query.set('stream', '1');
+      const response = await fetch(`${media.url}?${query}`, { signal: active });
       if (!response.ok) throw new Error(`原画音频转换失败（HTTP ${response.status}）。`);
       const reader = response.body.getReader();
       try {
@@ -106,7 +127,7 @@ export async function playCompatibleMedia(video, media, signal, play, fail, resu
               continue;
             }
             // Chromium uses the fragment timeline. FFmpeg puts the seek offset in an empty edit.
-            buffer.timestampOffset = offset;
+            buffer.timestampOffset = mobile ? start : offset;
             value = bytes;
             init = null;
           }
@@ -121,14 +142,17 @@ export async function playCompatibleMedia(video, media, signal, play, fail, resu
           }
           appended += value.byteLength;
           await waitFor(buffer, 'updateend', active);
-          if (resumePending && buffer.buffered.length && buffer.buffered.end(buffer.buffered.length - 1) >= target) {
-            resumePending = false;
-            video.currentTime = target;
+          if (resumePending !== null && buffer.buffered.length &&
+              buffer.buffered.end(buffer.buffered.length - 1) > resumePending) {
+            const position = Math.max(resumePending, buffer.buffered.start(0));
+            resumePending = null;
+            if (video.currentTime < buffer.buffered.start(0) ||
+                Math.abs(video.currentTime - position) > 0.02) video.currentTime = position;
           }
           const end = () => buffer.buffered.length ? buffer.buffered.end(buffer.buffered.length - 1) : start;
           if (end() - start > 2) bytesPerSecond = appended / (end() - start);
           const targetBuffer = bytesPerSecond ? Math.min(front, Math.max(3, byteLimit / bytesPerSecond - 20)) : front;
-          while (end() - (resumePending ? target : video.currentTime) > targetBuffer) {
+          while (end() - (resumePending ?? video.currentTime) > targetBuffer) {
             await waitFor(video, 'timeupdate', active);
           }
           const keepFrom = video.currentTime - 20;
@@ -138,7 +162,7 @@ export async function playCompatibleMedia(video, media, signal, play, fail, resu
           }
         }
         if (source.readyState === 'open' && buffer.buffered.length &&
-            buffer.buffered.end(buffer.buffered.length - 1) >= media.compatible.duration - 0.5) {
+            buffer.buffered.end(buffer.buffered.length - 1) >= duration - 0.5) {
           source.endOfStream();
         }
       } finally {
@@ -148,13 +172,22 @@ export async function playCompatibleMedia(video, media, signal, play, fail, resu
   }
 
   video.addEventListener('seeking', () => {
+    clearTimeout(seekTimer);
     const time = video.currentTime;
-    resumePending = false;
-    if (!buffer.buffered.length && time === loadingStart) return;
+    if (time === loadingStart && (resumePending !== null || !buffer.buffered.length)) return;
     for (let i = 0; i < buffer.buffered.length; i++) {
-      if (time >= buffer.buffered.start(i) && time <= buffer.buffered.end(i)) return;
+      if (time >= buffer.buffered.start(i) && time < buffer.buffered.end(i)) {
+        resumePending = null;
+        return;
+      }
     }
-    load(Math.min(time, media.compatible.duration - 0.001));
+    // Touch scrubbing can emit several positions before the finger settles.
+    // Keep the current stream until the final position needs a new request.
+    resumePending = null;
+    seekTimer = setTimeout(() => {
+      resumePending = Math.min(time, duration - 0.001);
+      load(resumePending);
+    }, 120);
   }, { signal });
   load(target);
 }

@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import http, { createServer } from 'node:http';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
+import { sendMobileInput } from '../src/media/mobile-input.mjs';
 
 test('the proxy handles HLS, byte ranges, upstream errors and private media cookies', async t => {
   const segment = Buffer.concat([Buffer.from('....ftyp'), Buffer.alloc(40)]);
@@ -69,9 +70,15 @@ test('the proxy handles HLS, byte ranges, upstream errors and private media cook
     assert.equal(url.origin, upstreamOrigin);
     return get(new URL(url.pathname + url.search, fixtureOrigin), options, callback);
   });
-  const { playback, sendMedia } = await import('./media.mjs');
+  const { playback, sendMedia } = await import('../src/media/media.mjs');
   const proxy = createServer((req, res) => {
-    sendMedia(req.url.slice(7), req, res).catch(error => {
+    const { pathname, searchParams } = new URL(req.url, 'http://localhost');
+    const response = pathname === '/mobile-input'
+      ? sendMobileInput('fixture-token', mp4Url, { signal: AbortSignal.timeout(5000) }, {
+        offset: 0, length: mp4.length, type: 'video/mp4',
+      }, req, res)
+      : sendMedia(pathname.slice(7), req, res, origin, searchParams);
+    response.catch(error => {
       if (res.headersSent) res.destroy(error);
       else res.writeHead(502).end();
     });
@@ -133,7 +140,7 @@ test('the proxy handles HLS, byte ranges, upstream errors and private media cook
   assert.deepEqual(wrappedRanges.slice(-2), [`bytes=8-${chunkSize + 7}`, `bytes=${chunkSize + 8}-${wrapped.length - 1}`]);
 
   const mp4Url = `${upstreamOrigin}/fixture?part=mp4`;
-  const { inspectMediaLayout } = await import('./media-layout.mjs');
+  const { inspectMediaLayout } = await import('../src/media/media-layout.mjs');
   const layout = await inspectMediaLayout(mp4Url, {});
   const mp4Media = playback({ url: mp4Url, layout });
   const mp4Response = await fetch(origin + mp4Media.url, { headers: { Range: 'bytes=0-' } });
@@ -142,4 +149,24 @@ test('the proxy handles HLS, byte ranges, upstream errors and private media cook
   assert.equal(mp4Response.headers.get('content-range'), `bytes 0-${mp4.length - 1}/${mp4.length}`);
   assert.deepEqual(Buffer.from(await mp4Response.arrayBuffer()), mp4);
   assert.deepEqual(mp4Ranges, ['bytes=0-31', `bytes=0-${chunkSize - 1}`, `bytes=${chunkSize}-${mp4.length - 1}`]);
+
+  const mobileMedia = playback({ url: mp4Url, layout, mobileMedia: { duration: 60 } });
+  assert.equal(mobileMedia.duration, 60);
+  const resumed = await fetch(origin + mobileMedia.url + '?resume=24.5');
+  assert.match(await resumed.text(), /#EXT-X-START:TIME-OFFSET=24\.500,PRECISE=YES/);
+
+  const blockSize = 512 * 1024;
+  const beforeMobile = mp4Ranges.length;
+  const requests = await Promise.all([
+    fetch(origin + '/mobile-input', { headers: { Range: `bytes=0-${blockSize + 7}` } }),
+    fetch(origin + '/mobile-input', { headers: { Range: `bytes=${blockSize - 4}-${blockSize + 15}` } }),
+  ]);
+  assert.deepEqual(requests.map(response => response.status), [206, 206]);
+  assert.deepEqual(Buffer.from(await requests[0].arrayBuffer()), mp4.subarray(0, blockSize + 8));
+  assert.deepEqual(Buffer.from(await requests[1].arrayBuffer()), mp4.subarray(blockSize - 4, blockSize + 16));
+  assert.deepEqual(mp4Ranges.slice(beforeMobile), [`bytes=0-${blockSize - 1}`, `bytes=${blockSize}-${2 * blockSize - 1}`]);
+  const beforeSeek = mp4Ranges.length;
+  const repeatedHeader = await fetch(origin + '/mobile-input', { headers: { Range: 'bytes=0-31' } });
+  assert.deepEqual(Buffer.from(await repeatedHeader.arrayBuffer()), mp4.subarray(0, 32));
+  assert.equal(mp4Ranges.length, beforeSeek, 'seeking reuses cached input headers without another upstream request');
 });

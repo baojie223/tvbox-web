@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import { defaultConfig } from './sources.mjs';
+import { defaultConfig } from './src/sources/sources.mjs';
 
 const subscriptions = [['王二小', defaultConfig], ['饭太硬', 'http://www.饭太硬.net/tv']];
 

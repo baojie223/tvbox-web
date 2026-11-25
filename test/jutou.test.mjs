@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseDetail, parseList } from './jutou.mjs';
+import { parseDetail, parseList } from '../src/sources/jutou.mjs';
 
 const listPage = `<html><body>
 <ul class="erx-list">

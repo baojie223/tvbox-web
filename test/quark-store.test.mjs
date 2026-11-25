@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { loadQuarkSession, removeQuarkSession, saveQuarkSession } from './quark-store.mjs';
+import { loadQuarkSession, removeQuarkSession, saveQuarkSession } from '../src/cloud/quark-store.mjs';
 
 test('Windows protects saved Quark sessions and logout removes the saved copy', { skip: process.platform !== 'win32' }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tvbox-quark-test-'));

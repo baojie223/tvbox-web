@@ -1,4 +1,4 @@
-import { httpUrl, isPublicUrl } from './upstream.mjs';
+import { httpUrl, isPublicUrl } from '../http/upstream.mjs';
 
 // 逸动4K is a Spring Boot JSON API behind a Vue SPA. Every call is a POST with a
 // throw-away browser fingerprint; the catalogue answers {code:"000000"} and each

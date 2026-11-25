@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { mediaByteRange } from './media-layout.mjs';
-import { upstream } from './upstream.mjs';
+import { upstream } from '../http/upstream.mjs';
 
 const chunkSize = 4 * 1024 * 1024;
 

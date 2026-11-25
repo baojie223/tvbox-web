@@ -3,8 +3,8 @@ import { mkdtemp, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { baiduAccount, clearBaiduAccount, createBaiduLogin, pollBaiduLogin } from './baidu-auth.mjs';
-import { baiduShareEpisodes, readBaiduEpisode, readBaiduManifest } from './baidu-media.mjs';
+import { baiduAccount, clearBaiduAccount, createBaiduLogin, pollBaiduLogin } from '../src/cloud/baidu-auth.mjs';
+import { baiduShareEpisodes, readBaiduEpisode, readBaiduManifest } from '../src/cloud/baidu-media.mjs';
 
 test('Baidu lists nested shares and gates playable media on a confirmed scan', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'tvbox-baidu-test-'));

@@ -1,11 +1,11 @@
-import { readBaiduEpisode } from './baidu-media.mjs';
+import { readBaiduEpisode } from '../cloud/baidu-media.mjs';
 import { load } from 'cheerio';
 import { parse } from 'jsonc-parser';
 import { readHuajuanCatalog, readHuajuanDetail } from './huajuan.mjs';
 import { macCmsSite } from './maccms.mjs';
 import { readJutouCatalog, readJutouDetail } from './jutou.mjs';
-import { readQuarkEpisode } from './quark-media.mjs';
-import { httpUrl, isPublicUrl, readRemote } from './upstream.mjs';
+import { readQuarkEpisode } from '../cloud/quark-media.mjs';
+import { httpUrl, isPublicUrl, readRemote } from '../http/upstream.mjs';
 import { readWoggCatalog, readWoggDetail } from './wogg.mjs';
 import { readYidongCatalog, readYidongDetail } from './yidong.mjs';
 
@@ -62,15 +62,20 @@ const netdiskSites = {
 };
 
 const quarkKinds = new Set(['huajuan', 'wogg', 'labi', 'shandian', 'huban', 'kuaiying', 'jutou']);
+const baiduKinds = new Set(['labi', 'shandian', 'huban', 'kuaiying', 'jutou']);
 
 export function isQuarkSource(site) {
   return quarkKinds.has(site.kind);
 }
+
+export function isBaiduSource(site) {
+  return baiduKinds.has(site.kind);
+}
 const subscriptionHeaders = { 'user-agent': 'okhttp/4.12.0' };
 // 哔哩哔哩和少儿、小学一类的内容不再展示：订阅里即使出现也直接剔除。
 const hiddenSourcePattern = /(哔哩|bilibili|少儿|小学|儿歌|幼儿|儿童|初中|高中|课堂)/i;
-function hiddenSource(name, kind) {
-  return kind === 'bilibili' || hiddenSourcePattern.test(String(name ?? ''));
+function hiddenSource(name) {
+  return hiddenSourcePattern.test(String(name ?? ''));
 }
 
 function address(value, base) {
@@ -87,7 +92,7 @@ function githubRaw(value) {
   return value.replace(/^https:\/\/ghproxy\.net\/(https:\/\/raw\.githubusercontent\.com\/)/, '$1');
 }
 
-export function parseConfig(bytes) {
+function parseConfig(bytes) {
   // Some subscriptions append a Base64 JSONC document after a JPEG cover.
   const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
   const end = jpeg ? bytes.lastIndexOf(Buffer.from([0xff, 0xd9])) : -1;
@@ -132,11 +137,11 @@ export async function readConfig(input) {
       searchable: Number(entry.searchable ?? 1) !== 0,
       reason: '需要 TVBox 扩展运行时',
     };
-  }).filter(item => !hiddenSource(item.name, item.kind));
+  }).filter(item => !hiddenSource(item.name));
   return { lives, sites };
 }
 
-export function playbackHeaders(values = {}) {
+function playbackHeaders(values = {}) {
   const headers = {};
   for (const [name, value] of Object.entries(values ?? {})) {
     const key = name.toLowerCase().replace(/^referrer$/, 'referer');
@@ -147,7 +152,7 @@ export function playbackHeaders(values = {}) {
   return headers;
 }
 
-export function parseChannels(text, base, defaults = {}) {
+function parseChannels(text, base, defaults = {}) {
   const channels = new Map();
   const entries = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   let group = '未分组';
@@ -261,7 +266,7 @@ export async function readDetail(site, id, signal) {
 }
 
 export async function readEpisode(site, id, signal, quality) {
-  if (['labi', 'shandian', 'huban', 'kuaiying', 'jutou'].includes(site.kind) && id.startsWith('baidu:')) return readBaiduEpisode(id, signal, quality);
+  if (isBaiduSource(site) && id.startsWith('baidu:')) return readBaiduEpisode(id, signal, quality);
   if (isQuarkSource(site)) return readQuarkEpisode(id, signal);
   throw new Error('这条线路没有单独的分集播放接口。');
 }

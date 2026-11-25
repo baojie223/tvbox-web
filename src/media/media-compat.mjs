@@ -11,7 +11,7 @@ const ffmpeg = process.env.TVBOX_FFMPEG || (() => {
 function openMedia(url, signal, input = [], output = [], subtitleCount = 0) {
   return spawn(ffmpeg, [
     '-hide_banner', '-nostdin', '-protocol_whitelist', 'http,tcp', '-rw_timeout', '15000000',
-    ...input, '-analyzeduration', '1000000', '-probesize', '1048576', '-f', 'matroska', '-i', url, ...output,
+    '-analyzeduration', '1000000', '-probesize', '1048576', ...input, '-i', url, ...output,
   ], { stdio: ['ignore', 'pipe', 'pipe', ...Array(subtitleCount).fill('pipe')], windowsHide: true, signal });
 }
 
@@ -36,7 +36,7 @@ function subtitleTracks(info) {
   return tracks;
 }
 
-export async function inspectCompatibleMedia(url, signal) {
+async function inspectMedia(url, signal) {
   const child = openMedia(url, AbortSignal.any([signal, AbortSignal.timeout(20_000)]));
   child.stdout.resume();
   let info = '';
@@ -47,15 +47,33 @@ export async function inspectCompatibleMedia(url, signal) {
       ? new Error('网盘原画需要 FFmpeg 检查音轨。请运行 npm ci，或通过 TVBOX_FFMPEG 指定 FFmpeg。')
       : new Error('网盘原画音轨检查超时或中断。')));
   });
-  const [, video, profile] = /Stream #\d+:\d+[^\r\n]*: Video: (\w+)(?: \(([^)]+)\))?/.exec(info) ?? [];
+  const [, video, profile, videoInfo] = /Stream #\d+:\d+[^\r\n]*: Video: (\w+)(?: \(([^)]+)\))?([^\r\n]*)/.exec(info) ?? [];
   if (!video) throw new Error('无法读取网盘原画的音视频轨道。');
   const audio = /Stream #\d+:\d+[^\r\n]*: Audio: (\w+)/.exec(info)?.[1];
   const subtitles = subtitleTracks(info);
-  const convertAudio = audio && !['aac', 'mp3', 'opus', 'vorbis'].includes(audio);
   const time = /Duration: (\d+):(\d+):([\d.]+)/.exec(info);
   const duration = time && (Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]));
+  const color = /\((?:tv|pc|unknown),\s*([^/(),]+)\/([^/(),]+)\/([^/(),]+)\)/.exec(videoInfo);
+  const transfer = /\b(?:smpte2084|arib-std-b67)\b/.exec(videoInfo)?.[0];
+  const hdr = transfer ? {
+    transfer,
+    assumeMatrix: !color || color[1] === 'unknown',
+    assumePrimaries: !color || color[2] === 'unknown',
+  } : undefined;
+  return { video, profile, audio, subtitles, duration, hdr };
+}
+
+export async function inspectMobileMedia(url, signal) {
+  const { duration, hdr, audio } = await inspectMedia(url, signal);
+  if (!Number.isFinite(duration) || duration <= 0) throw new Error('无法读取原画时长，不能生成兼容播放清单。');
+  return { duration, hdr, audio: Boolean(audio) };
+}
+
+export async function inspectCompatibleMedia(url, signal, { preserveVideo = false } = {}) {
+  const { video, profile, audio, subtitles, duration } = await inspectMedia(url, signal);
+  const convertAudio = audio && !['aac', 'mp3', 'opus', 'vorbis'].includes(audio);
   const canRemux = duration && ['hevc', 'h264'].includes(video);
-  if (!convertAudio && (!subtitles.length || !canRemux)) return null;
+  if (!convertAudio && (!canRemux || (!preserveVideo && !subtitles.length))) return null;
   if (!canRemux) throw new Error('此原画格式无法转换为浏览器兼容播放。');
   const codec = video === 'hevc'
     ? (profile === 'Main 10' ? 'hvc1.2.4.L153.B0' : 'hvc1.1.6.L153.B0')
@@ -63,7 +81,51 @@ export async function inspectCompatibleMedia(url, signal) {
   return { duration, video, codec, audio: audio ? (audio === 'aac' ? 'copy' : 'aac') : null, subtitles };
 }
 
+async function sendMobileVideo(url, start, hdr, output, contentType, signal, res) {
+  const startedAt = performance.now();
+  const filters = [
+    "scale=w='max(2,trunc(iw*min(1,min(1280/iw,720/ih))/2)*2)':h='max(2,trunc(ih*min(1,min(1280/iw,720/ih))/2)*2)':out_range=tv",
+    'setsar=1',
+  ];
+  if (hdr) {
+    // Tone mapping works on linear light before the output is encoded as BT.709 SDR.
+    const linear = ['transferin=' + hdr.transfer, 'transfer=linear', 'npl=100', 'rangein=limited'];
+    if (hdr.assumeMatrix) linear.push('matrixin=bt2020nc');
+    if (hdr.assumePrimaries) linear.push('primariesin=bt2020');
+    filters.push('zscale=' + linear.join(':'), 'format=gbrpf32le',
+      'tonemap=tonemap=mobius:desat=2:peak=10',
+      'zscale=primaries=bt709:transfer=bt709:matrix=bt709:range=limited:dither=ordered');
+  }
+  const colorTags = hdr ? ['-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709'] : [];
+  const seek = start > 0 ? ['-ss', String(start)] : [];
+  const child = openMedia(url, signal, ['-loglevel', 'error', '-threads', '4', '-analyzeduration', '350000', '-probesize', '524288', ...seek], [
+    '-map', '0:v:0', '-map', '0:a:0?', '-map_metadata', '-1',
+    '-filter_threads', '2',
+    '-vf', filters.join(','), '-color_range', 'tv', ...colorTags,
+    '-r', '30', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'superfast', '-tune', 'zerolatency', '-g', '30',
+    '-profile:v', 'main', '-level:v', '3.1', '-threads:v', '2', '-crf', '22', '-maxrate', '3500k', '-bufsize', '7000k',
+    '-c:a', 'aac', '-ac', '2', '-b:a', '128k', '-ar', '48000',
+    ...output, 'pipe:1',
+  ]);
+  await sendEncodedMedia(child, [], contentType, signal, res, startedAt);
+}
+
+export function sendMobileSegment(url, start, duration, hdr, signal, res) {
+  return sendMobileVideo(url, start, hdr, [
+    '-t', String(duration), '-output_ts_offset', String(start), '-muxdelay', '0',
+    '-mpegts_flags', '+resend_headers', '-f', 'mpegts',
+  ], 'video/mp2t', signal, res);
+}
+
+export function sendMobileStream(url, start, hdr, signal, res) {
+  return sendMobileVideo(url, start, hdr, [
+    '-movflags', '+empty_moov+default_base_moof+frag_keyframe',
+    '-frag_duration', '500000', '-f', 'mp4',
+  ], 'video/mp4', signal, res);
+}
+
 export async function sendCompatibleMedia(url, start, media, signal, res) {
+  const startedAt = performance.now();
   const { video, audio, subtitles } = media;
   // Reuse the original video and its timestamps so the browser can seek on the original timeline.
   const audioArgs = audio === 'copy' ? ['-map', '0:a:0', '-c:a', 'copy']
@@ -71,11 +133,16 @@ export async function sendCompatibleMedia(url, start, media, signal, res) {
   const child = openMedia(url, signal, ['-loglevel', 'error', '-ss', String(start), '-copyts', '-noaccurate_seek'], [
     '-map', '0:v:0', ...audioArgs, '-map_chapters', '-1', '-c:v', 'copy', '-tag:v', video === 'hevc' ? 'hvc1' : 'avc1',
     '-avoid_negative_ts', 'disabled',
-    '-movflags', '+delay_moov+default_base_moof+frag_keyframe', '-f', 'mp4', 'pipe:1',
+    '-movflags', '+delay_moov+default_base_moof+frag_keyframe',
+    '-frag_duration', '500000', '-f', 'mp4', 'pipe:1',
     ...subtitles.flatMap(({ index }, i) => [
       '-map', `0:${index}`, '-map_chapters', '-1', '-c:s', 'webvtt', '-flush_packets', '1', '-f', 'webvtt', `pipe:${i + 3}`,
     ]),
   ], subtitles.length);
+  await sendEncodedMedia(child, subtitles, subtitles.length ? 'application/octet-stream' : 'video/mp4', signal, res, startedAt);
+}
+
+async function sendEncodedMedia(child, subtitles, contentType, signal, res, startedAt) {
   child.stderr.resume();
   const closed = new Promise((resolve, reject) => {
     child.once('error', reject);
@@ -88,13 +155,14 @@ export async function sendCompatibleMedia(url, start, media, signal, res) {
     const first = await chunks.next();
     if (first.done) {
       await closed;
-      throw new Error('原画音频转换没有产生数据。');
+      throw new Error('原画转换没有产生数据。');
     }
-    res.setHeader('Content-Type', subtitles.length ? 'application/octet-stream' : 'video/mp4');
+    res.setHeader('Content-Type', contentType);
+    if (startedAt !== undefined) res.setHeader('Server-Timing', `first_output;dur=${Math.round(performance.now() - startedAt)}`);
     await pipeline((async function* () {
       yield first.value;
       yield* { [Symbol.asyncIterator]: () => chunks };
-      if (await closed !== 0) throw new Error('原画音频转换中断。');
+      if (await closed !== 0) throw new Error('原画转换中断。');
     })(), res, { signal });
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill();

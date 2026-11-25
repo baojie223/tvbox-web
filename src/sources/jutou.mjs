@@ -1,7 +1,7 @@
-import { baiduShareEpisodes } from './baidu-media.mjs';
+import { baiduShareEpisodes } from '../cloud/baidu-media.mjs';
 import { load } from 'cheerio';
-import { quarkShareEpisodes, readQuarkEpisode } from './quark-media.mjs';
-import { httpUrl, isPublicUrl, readRemote } from './upstream.mjs';
+import { quarkShareEpisodes } from '../cloud/quark-media.mjs';
+import { httpUrl, isPublicUrl, readRemote } from '../http/upstream.mjs';
 
 // 剧透社 runs PbootCMS: 15 items per page, `/ju/` for page 1 and `/ju_2/` after that.
 // The origin answers one request about every 1.1s before it stops replying, so every
@@ -183,5 +183,3 @@ export async function readJutouDetail(id, signal) {
   const description = notices.join('\n');
   return { title, subtitle: '', description, action, lines: lines.map(({ name, episodes }) => ({ name, episodes })) };
 }
-
-export const readJutouEpisode = readQuarkEpisode;

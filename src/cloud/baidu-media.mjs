@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { baiduAccount, baiduAgent, BaiduLoginError } from './baidu-auth.mjs';
-import { inspectMediaLayout } from './media-layout.mjs';
-import { httpUrl, upstream } from './upstream.mjs';
+import { inspectMediaLayout } from '../media/media-layout.mjs';
+import { httpUrl, upstream } from '../http/upstream.mjs';
 
 const origin = 'https://pan.baidu.com';
 const shortPattern = /^1[A-Za-z0-9_-]{5,127}$/;

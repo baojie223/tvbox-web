@@ -4,7 +4,7 @@ function seconds(time) {
   return time.trim().replace(',', '.').split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
 }
 
-export function subtitleCues(text, extension) {
+function subtitleCues(text, extension) {
   if (extension === 'ass' || extension === 'ssa') {
     let events = false;
     let fields = [];

@@ -1,4 +1,4 @@
-import { upstream } from './upstream.mjs';
+import { upstream } from '../http/upstream.mjs';
 
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 const ebmlSignature = Buffer.from('1a45dfa3', 'hex');

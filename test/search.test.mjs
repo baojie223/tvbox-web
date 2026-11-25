@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { searchSubscription, searchWithinSource } from './search.mjs';
+import { searchSubscription, searchWithinSource } from '../src/sources/search.mjs';
 
 test('search streams source-specific results across live and on-demand media', async () => {
   const config = {

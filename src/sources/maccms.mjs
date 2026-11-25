@@ -1,7 +1,7 @@
-import { baiduShareEpisodes } from './baidu-media.mjs';
+import { baiduShareEpisodes } from '../cloud/baidu-media.mjs';
 import { load } from 'cheerio';
-import { quarkShareEpisodes, readQuarkEpisode } from './quark-media.mjs';
-import { httpUrl, isPublicUrl, readRemote } from './upstream.mjs';
+import { quarkShareEpisodes } from '../cloud/quark-media.mjs';
+import { httpUrl, isPublicUrl, readRemote } from '../http/upstream.mjs';
 
 const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const detailPath = /\/vod\/detail\/id\/(\d+)\.html/;
@@ -142,7 +142,7 @@ export function macCmsSite({ label, origins, categories: fixedCategories = null 
     };
   }
 
-  return { readCatalog, readDetail, readEpisode: readQuarkEpisode };
+  return { readCatalog, readDetail };
 }
 
 function categoriesFrom($) {

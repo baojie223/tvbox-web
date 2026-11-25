@@ -1,10 +1,10 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { baiduAccount } from './baidu-auth.mjs';
-import { baiduMediaUrl } from './baidu-media.mjs';
-import { quarkAccount } from './quark-auth.mjs';
-import { httpUrl, isPublicUrl, readBody, upstream } from './upstream.mjs';
+import { baiduAccount } from '../cloud/baidu-auth.mjs';
+import { baiduMediaUrl } from '../cloud/baidu-media.mjs';
+import { quarkAccount } from '../cloud/quark-auth.mjs';
+import { httpUrl, isPublicUrl, readBody, upstream } from '../http/upstream.mjs';
 
 const secret = randomBytes(32);
 const cookieKey = randomBytes(32);
@@ -28,17 +28,17 @@ function decryptCookie(value) {
   return Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString('utf8');
 }
 
-function mediaPath(url, headers, expires, encryptedCookie, quarkSession, layout, compatible, baiduSession) {
-  const payload = Buffer.from(JSON.stringify({ url, headers, expires, encryptedCookie, quarkSession, layout, compatible, baiduSession })).toString('base64url');
+function mediaPath(url, headers, expires, encryptedCookie, quarkSession, layout, compatible, baiduSession, mobileMedia, mobileInput) {
+  const payload = Buffer.from(JSON.stringify({ url, headers, expires, encryptedCookie, quarkSession, layout, compatible, baiduSession, mobileMedia, mobileInput })).toString('base64url');
   return `/media/${payload}.${sign(payload)}`;
 }
 
-export function playback({ url, headers, hls, privateCookie, quarkSession, layout, compatible, baiduSession, qualities, externalSubtitles, expires = Date.now() + 12 * 60 * 60 * 1000 }) {
+export function playback({ url, headers, hls, privateCookie, quarkSession, layout, compatible, baiduSession, mobileMedia, qualities, externalSubtitles, expires = Date.now() + 12 * 60 * 60 * 1000 }) {
   const extension = httpUrl(url).pathname.split('.').at(-1).toLowerCase();
   return {
-    url: mediaPath(url, headers, expires, privateCookie ? encryptCookie(privateCookie) : undefined, quarkSession, layout, compatible, baiduSession),
-    hls: hls ?? (extension === 'm3u8' ? true : mediaTypes.has(extension) ? false : null),
-    compatible, qualities, externalSubtitles,
+    url: mediaPath(url, headers, expires, privateCookie ? encryptCookie(privateCookie) : undefined, quarkSession, layout, compatible, baiduSession, mobileMedia),
+    hls: mobileMedia ? true : hls ?? (extension === 'm3u8' ? true : mediaTypes.has(extension) ? false : null),
+    compatible, qualities, externalSubtitles, duration: mobileMedia?.duration, mobileAudio: mobileMedia?.audio,
   };
 }
 
@@ -85,18 +85,42 @@ export async function sendMedia(token, req, res, origin, params) {
   const abort = () => controller.abort();
   res.once('close', abort);
   try {
+    if (grant.mobileMedia) {
+      const input = mediaPath(url, headers, expires, encryptedCookie, quarkSession, layout, undefined, baiduSession, undefined, true);
+      const { sendMobileHls, withMobileEncoder } = await import('./mobile-hls.mjs');
+      if (params?.has('stream')) {
+        const start = Number(params.get('start') ?? 0);
+        if (!Number.isFinite(start) || start < 0 || start >= grant.mobileMedia.duration) return res.writeHead(400).end();
+        if (req.method === 'HEAD') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end();
+        const { sendMobileStream } = await import('./media-compat.mjs');
+        return await withMobileEncoder(res, () => sendMobileStream(origin + input, start, grant.mobileMedia.hdr, controller.signal, res));
+      }
+      return await sendMobileHls(origin + input, grant.mobileMedia, token, req, res, params, controller.signal);
+    }
     if (grant.compatible) {
       const start = Number(params?.get('start') ?? 0);
       if (!Number.isFinite(start) || start < 0 || start >= grant.compatible.duration) return res.writeHead(400).end();
       if (req.method === 'HEAD') return res.writeHead(200, {
         'Content-Type': grant.compatible.subtitles.length ? 'application/octet-stream' : 'video/mp4',
       }).end();
-      const input = mediaPath(url, headers, expires, encryptedCookie, quarkSession, layout, undefined, baiduSession);
+      const input = mediaPath(url, headers, expires, encryptedCookie, quarkSession, layout, undefined, baiduSession, undefined, true);
       const { sendCompatibleMedia } = await import('./media-compat.mjs');
       return await sendCompatibleMedia(origin + input, start, grant.compatible, controller.signal, res);
     }
     const options = { headers: outgoing, signal: controller.signal, allowRedirect: baiduSession ? baiduMediaUrl : undefined };
     if (layout) {
+      if (grant.mobileInput) {
+        if (req.socket.localAddress !== '127.0.0.1' || req.socket.remoteAddress !== '127.0.0.1') {
+          return res.writeHead(403).end();
+        }
+        const { sendMobileInput } = await import('./mobile-input.mjs');
+        try {
+          return await sendMobileInput(token, url, options, layout, req, res);
+        } catch (error) {
+          if (!res.headersSent && !res.destroyed && error.status) return res.writeHead(error.status).end();
+          throw error;
+        }
+      }
       const { sendLayoutMedia } = await import('./media-layout-stream.mjs');
       return await sendLayoutMedia(url, options, layout, req, res);
     }

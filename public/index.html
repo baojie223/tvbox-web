@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <title>放映室 · TVBox 播放器</title>
   <link rel="stylesheet" href="/styles.css">
@@ -15,7 +15,7 @@
       <label class="sr-only" for="search">搜索</label>
       <label class="search-mark" for="search" aria-hidden="true"></label>
       <input id="search" type="search" placeholder="搜索全部片源" autocomplete="off" maxlength="100" enterkeyhint="search" aria-describedby="search-feedback">
-      <button type="submit" id="search-button" aria-label="搜索"><span class="search-label">搜索</span><span class="search-mark" aria-hidden="true"></span></button>
+      <button type="submit" id="search-button" aria-label="搜索">搜索</button>
       <span id="search-feedback" class="search-feedback" role="status" hidden></span>
     </form>
     <button id="open-config" class="outline" type="button">订阅设置</button>
@@ -57,7 +57,7 @@
         <form id="source-search-form" role="search" aria-label="片源内搜索" class="search source-search" hidden>
           <label class="sr-only" for="source-search">片源内搜索</label>
           <input id="source-search" type="search" placeholder="搜此片源" autocomplete="off" maxlength="100" enterkeyhint="search">
-          <button type="submit" aria-label="搜此片源"><span class="search-label">搜此片源</span><span class="search-mark" aria-hidden="true"></span></button>
+          <button type="submit" aria-label="搜此片源">搜此片源</button>
         </form>
         <div id="categories" class="chips" aria-label="分类" hidden></div>
         <div id="library-message" role="status" class="library-message">正在加载…</div>

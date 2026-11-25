@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseCatalogue, parseDetailPage } from './maccms.mjs';
+import { parseCatalogue, parseDetailPage } from '../src/sources/maccms.mjs';
 
 const listPage = `<!DOCTYPE html><html><body>
 <div class="module-items">

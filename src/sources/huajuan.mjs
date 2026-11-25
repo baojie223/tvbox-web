@@ -1,6 +1,6 @@
 import { load } from 'cheerio';
-import { readQuarkEpisode, readQuarkLines } from './quark-media.mjs';
-import { httpUrl, isPublicUrl, readRemote } from './upstream.mjs';
+import { readQuarkLines } from '../cloud/quark-media.mjs';
+import { httpUrl, isPublicUrl, readRemote } from '../http/upstream.mjs';
 
 const origins = ['https://www.huanjuanwp.shop', 'https://www.hjzhencai.top'];
 const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
@@ -95,5 +95,3 @@ export async function readHuajuanDetail(id, signal) {
   const description = lines.length ? synopsis : [synopsis, '这个条目没有可由当前 Node 试验读取的夸克视频分享。'].filter(Boolean).join('\n');
   return { title, subtitle: $('.module-info-tag-link').slice(0, 3).text().trim(), description, lines };
 }
-
-export { readQuarkEpisode as readHuajuanEpisode };

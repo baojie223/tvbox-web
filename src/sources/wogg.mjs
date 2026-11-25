@@ -1,6 +1,6 @@
 import { load } from 'cheerio';
-import { readQuarkLines } from './quark-media.mjs';
-import { httpUrl, isPublicUrl, readRemote } from './upstream.mjs';
+import { readQuarkLines } from '../cloud/quark-media.mjs';
+import { httpUrl, isPublicUrl, readRemote } from '../http/upstream.mjs';
 
 const origin = 'https://www.wogg.net';
 const headers = {

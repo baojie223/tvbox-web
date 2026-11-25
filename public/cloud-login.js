@@ -1,17 +1,19 @@
-const status = document.getElementById('baidu-status');
-const qr = document.getElementById('baidu-qr');
-const refresh = document.getElementById('baidu-refresh');
-const logout = document.getElementById('baidu-logout');
+import { byId, request } from './ui.js';
+
+const provider = document.body.dataset.provider;
+const providerName = provider === 'quark' ? '夸克' : '百度网盘';
+const status = byId('login-status');
+const qr = byId('login-qr');
+const refresh = byId('login-refresh');
+const logout = byId('login-logout');
 let timer;
 let attempt;
+let generation = 0;
 
 async function api(path, body) {
-  const response = await fetch('/api/baidu/' + path, body === undefined ? undefined : {
+  return request('/api/' + provider + '/' + path, body === undefined ? undefined : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || `百度网盘请求失败（HTTP ${response.status}）。`);
-  return result;
 }
 
 function loggedIn() {
@@ -44,6 +46,7 @@ async function poll(id) {
 }
 
 async function start() {
+  const current = ++generation;
   clearTimeout(timer);
   attempt = undefined;
   refresh.hidden = true;
@@ -51,14 +54,15 @@ async function start() {
   status.textContent = '正在生成二维码…';
   try {
     const { id, qr: image } = await api('login', {});
+    if (current !== generation) return;
     attempt = id;
     qr.src = image;
     qr.hidden = false;
     refresh.hidden = false;
-    status.textContent = '请用手机百度网盘 App 扫码，并在手机上确认登录。';
+    status.textContent = `请用手机上的${providerName} App 扫码确认。在手机上观看时，可用电脑或平板显示二维码。`;
     timer = setTimeout(() => poll(id), 2500);
   } catch (error) {
-    showError(error);
+    if (current === generation) showError(error);
   }
 }
 
@@ -73,10 +77,19 @@ logout.addEventListener('click', async () => {
     status.textContent = error.message;
   }
 });
-window.addEventListener('pagehide', () => { clearTimeout(timer); attempt = undefined; });
-try {
-  if ((await api('status')).loggedIn) loggedIn();
-  else await start();
-} catch (error) {
-  showError(error);
+window.addEventListener('pagehide', () => { generation++; clearTimeout(timer); attempt = undefined; });
+window.addEventListener('pageshow', event => { if (event.persisted) initialize(); });
+
+async function initialize() {
+  const current = generation;
+  try {
+    const { loggedIn: active } = await api('status');
+    if (current !== generation) return;
+    if (active) loggedIn();
+    else await start();
+  } catch (error) {
+    if (current === generation) showError(error);
+  }
 }
+
+initialize();

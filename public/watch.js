@@ -1,4 +1,4 @@
-import { playCompatibleMedia } from './compatible-playback.js';
+import { playCompatibleMedia, supportsMobileStream } from './compatible-playback.js';
 import { byId, request, button, element, setStatus } from './ui.js';
 import { setupSubtitles } from './watch-subtitles.js';
 
@@ -6,6 +6,8 @@ const video = byId('video');
 const stageLayout = byId('watch-stage');
 const params = new URLSearchParams(location.search);
 const live = params.get('mode') === 'live';
+const mobileDevice = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const id = params.get('id');
 const progressKey = 'tvbox-progress:' + JSON.stringify([params.get('sourceKey') || params.get('source'), id, live, params.get('subscription') || 'default']);
 let hls, currentVideo, detailRequest, playRequest, playbackTimer, activeEpisode, restoreTime = 0, episodeGroup = 0, providerQuality = 'auto';
@@ -22,8 +24,8 @@ function savePreference(key, value) {
 function saveProgress(force = false) {
   if (live || !activeEpisode || !video.currentTime || (!force && Date.now() - lastSaved < 5000)) return;
   lastSaved = Date.now();
-  const { lineIndex, episodeIndex, lines } = currentVideo;
-  savePreference(progressKey, { time: video.currentTime, line: lines[lineIndex]?.name, episode: activeEpisode.name, episodeIndex });
+  const { lineIndex, lines } = currentVideo;
+  savePreference(progressKey, { time: video.currentTime, line: lines[lineIndex]?.name, episode: activeEpisode.name });
 }
 function stopPlayback() {
   playbackVersion++;
@@ -56,7 +58,7 @@ function mediaHttpError(status) {
   return `${messages[status] || '媒体请求失败'}（HTTP ${status}）。`;
 }
 
-async function startPlayback(line, episode, alternatives, previousFailures) {
+async function startPlayback(line, episode, alternatives, previousFailures, { forceMobile = false, useNative = false } = {}) {
   stopPlayback();
   activeEpisode = episode;
   const resume = restoreTime;
@@ -65,13 +67,23 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
   const requestedAt = performance.now();
   const controller = new AbortController();
   playRequest = controller;
+  const quarkEpisode = currentVideo.source.quarkLogin && episode.id && !episode.id.startsWith('baidu:');
+  const mobile = quarkEpisode && forceMobile;
+  const preferOriginal = quarkEpisode && mobileDevice && !mobile;
   let started = false;
   let failed = false;
   let nativePlayback = false;
   let checkingNativeError = false;
   let stage = episode.id ? '分集解析' : '媒体加载';
   byId('screen').hidden = false;
-  setStatus('player-feedback', previousFailures.length ? `正在换线，连接「${line.name}」…` : `正在连接「${line.name}」…`);
+  setStatus('player-feedback', mobile ? '正在准备手机兼容播放（最高 720p）…' :
+    previousFailures.length ? `正在换线，连接「${line.name}」…` : `正在连接「${line.name}」…`);
+  function retryCompatible() {
+    if (!quarkEpisode || mobile || started || failed || version !== playbackVersion) return false;
+    restoreTime = resume;
+    startPlayback(line, episode, alternatives, previousFailures, { forceMobile: true });
+    return true;
+  }
   const fail = (text, { action, canSwitch = !started } = {}) => {
     if (failed || version !== playbackVersion) return;
     failed = true;
@@ -104,9 +116,27 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
     }
     output.append(button('重试', () => openPlayer(true), undefined, 'outline'));
   };
-  playbackTimer = setTimeout(() => fail('播放线路连接超时。'), 50_000);
+  function startPlaybackTimer() {
+    clearTimeout(playbackTimer);
+    playbackTimer = setTimeout(() => {
+      if (preferOriginal && stage !== '分集解析' && retryCompatible()) return;
+      fail(`${stage}超时，请重试或切换线路。`);
+    }, 50_000);
+  }
+  startPlaybackTimer();
   let media = episode;
   let isHls;
+  let mobileResume = -1;
+  let continuousMobile = false;
+  const streamMobile = mobile && !useNative && window.Hls?.isSupported() &&
+    (window.MediaSource || window.ManagedMediaSource);
+  function retryNative() {
+    if ((!streamMobile && !continuousMobile) || started || failed || version !== playbackVersion ||
+        (!window.Hls?.isSupported() && !video.canPlayType('application/vnd.apple.mpegurl'))) return false;
+    restoreTime = video.currentTime || resume;
+    startPlayback(line, episode, alternatives, previousFailures, { forceMobile: true, useNative: true });
+    return true;
+  }
   function recover(status) {
     if (![403, 404, 410, 412].includes(status) || live || retryCount || version !== playbackVersion) return false;
     retryCount++;
@@ -115,8 +145,24 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
     return true;
   }
   try {
-    if (episode.id) media = await sourceRequest('play', { ...currentVideo.selection, episode: episode.id, quality: providerQuality }, { signal: controller.signal });
+    if (episode.id) {
+      const query = { ...currentVideo.selection, episode: episode.id, quality: providerQuality };
+      if (mobile) query.mobile = '1';
+      else if (preferOriginal) query.mobile = 'original';
+      media = await sourceRequest('play', query, { signal: controller.signal });
+    }
     stage = '媒体加载';
+    if (mobile) {
+      continuousMobile = !useNative && media.mobileAudio !== undefined && supportsMobileStream(media);
+      stage = '首段转码';
+      setStatus('player-feedback', '已取得夸克原画，正在缓冲兼容视频…');
+      if (resume > 1 && resume < media.duration - 2) {
+        mobileResume = resume;
+        if (!continuousMobile && !streamMobile && video.canPlayType('application/vnd.apple.mpegurl')) {
+          media.url += '?resume=' + encodeURIComponent(resume);
+        }
+      }
+    }
     isHls = media.hls;
     if (isHls == null) {
       const response = await fetch(media.url, { method: 'HEAD', signal: controller.signal });
@@ -124,6 +170,7 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
       isHls = /mpegurl/i.test(response.headers.get('Content-Type') ?? '');
     }
   } catch (error) {
+    if (preferOriginal && !error.action && !controller.signal.aborted && retryCompatible()) return;
     fail(error instanceof TypeError ? '无法连接媒体转发服务。' : error.message, { action: error.action });
     return;
   }
@@ -146,6 +193,7 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
     }
     if (version !== playbackVersion) return;
     if (code === 3 || code === 4) {
+      if (retryCompatible()) return;
       stage = '浏览器解码';
       fail('浏览器无法播放该媒体格式或编码。');
     } else {
@@ -159,8 +207,14 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
       if (error.name === 'NotAllowedError') {
         clearTimeout(playbackTimer);
         setStatus('player-feedback', '点击播放器上的播放按钮开始。');
+        video.addEventListener('play', () => {
+          if (!started && version === playbackVersion) startPlaybackTimer();
+        }, { once: true, signal: controller.signal });
       }
-      else if (error.name !== 'AbortError') mediaFailed();
+      else if (error.name !== 'AbortError') {
+        if (error.name === 'NotSupportedError' && retryCompatible()) return;
+        mediaFailed();
+      }
     });
   };
   const setupTracks = instance => {
@@ -184,8 +238,10 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
     }, { signal: controller.signal });
     return tracks.sync;
   };
-  const metrics = { startedAt: requestedAt, firstFrameMs: null, stalls: 0, stalledMs: 0, bufferSeconds: 0 };
+  const metrics = { startedAt: requestedAt, firstFrameMs: null, stalls: 0, stalledMs: 0, bufferSeconds: 0,
+    seeks: 0, lastSeekMs: null, lastSeekReadyMs: null, seekTarget: null };
   let waitingAt = null;
+  let seekingAt = null;
   let stallTimer;
   window.tvboxPlayback = metrics;
   const endWait = () => {
@@ -195,13 +251,29 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
   };
   controller.signal.addEventListener('abort', endWait, { once: true });
   video.addEventListener('waiting', () => {
-    if (!started || video.paused || video.seeking || waitingAt !== null) return;
+    if (video.paused || video.seeking || waitingAt !== null) return;
+    if (!started) {
+      if (mobile) setStatus('player-feedback', '正在等待兼容视频分片…');
+      return;
+    }
     metrics.stalls++;
     waitingAt = performance.now();
     setStatus('player-feedback', '正在缓冲…');
     if (!live) stallTimer = setTimeout(() => offerFasterLine(line, episode, alternatives, controller.signal), 4500);
   }, { signal: controller.signal });
   for (const event of ['pause', 'seeking', 'ended']) video.addEventListener(event, endWait, { signal: controller.signal });
+  video.addEventListener('seeking', () => {
+    metrics.seeks++;
+    metrics.seekTarget = Math.round(video.currentTime * 10) / 10;
+    metrics.lastSeekMs = null;
+    metrics.lastSeekReadyMs = null;
+    seekingAt = performance.now();
+  }, { signal: controller.signal });
+  video.addEventListener('seeked', () => {
+    if (seekingAt !== null) metrics.lastSeekReadyMs = Math.round(performance.now() - seekingAt);
+    // A paused seek is ready without waiting for the user to press Play.
+    if (video.paused) seekingAt = null;
+  }, { signal: controller.signal });
   video.addEventListener('timeupdate', () => {
     let buffered = 0;
     for (let i = 0; i < video.buffered.length; i++) {
@@ -211,7 +283,7 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
     metrics.droppedFrames = video.getVideoPlaybackQuality?.().droppedVideoFrames;
     metrics.videoSeconds = video.currentTime;
   }, { signal: controller.signal });
-  if (resume > 1 && !media.compatible) video.addEventListener('loadedmetadata', () => {
+  if (resume > 1 && !media.compatible && !mobile) video.addEventListener('loadedmetadata', () => {
     if (Number.isFinite(video.duration) && resume < video.duration - 2) video.currentTime = resume;
   }, { once: true, signal: controller.signal });
   const providerOptions = media.qualities ?? (providerQuality === 'original' ? [
@@ -231,20 +303,37 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
   }
   video.onerror = mediaFailed;
   video.onplaying = () => {
+    if (seekingAt !== null) metrics.lastSeekMs = Math.round(performance.now() - seekingAt);
+    seekingAt = null;
     started = true;
     metrics.firstFrameMs ??= Math.round(performance.now() - metrics.startedAt);
     endWait();
     clearTimeout(playbackTimer);
     setStatus('player-feedback', '');
   };
-  if (media.compatible) {
-    stage = '原画音频转换';
+  if (media.compatible || continuousMobile) {
+    stage = continuousMobile ? '兼容视频转码' : '原画封装';
+    if (preferOriginal) setStatus('player-feedback', '正在缓冲原画（保留原视频编码）…');
     setupTracks();
     playCompatibleMedia(video, media, controller.signal, play, fail, resume).catch(error => {
-      if (!controller.signal.aborted) fail(error.message);
+      if (!controller.signal.aborted && !retryNative() && !retryCompatible()) fail(error.message);
     });
-  } else if (isHls && window.Hls?.isSupported()) {
-    hls = new window.Hls(live ? {} : { maxBufferLength: 45, maxMaxBufferLength: 60, maxBufferSize: 96 * 1024 ** 2, backBufferLength: 30, startLevel: -1 });
+  } else if (!isHls || (!streamMobile && video.canPlayType('application/vnd.apple.mpegurl'))) {
+    nativePlayback = true;
+    setupTracks();
+    video.src = media.url;
+    play();
+  } else if (window.Hls?.isSupported()) {
+    hls = new window.Hls(live ? {} : {
+      maxBufferLength: mobile ? 18 : 45,
+      maxMaxBufferLength: mobile ? 24 : 60,
+      maxBufferSize: 96 * 1024 ** 2,
+      backBufferLength: 30,
+      startLevel: -1,
+      startPosition: mobileResume,
+      progressive: Boolean(streamMobile),
+      preferManagedMediaSource: Boolean(streamMobile),
+    });
     const instance = hls;
     const sync = setupTracks(instance);
     const quality = byId('quality');
@@ -269,12 +358,20 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
       const elapsed = stats?.loading?.end - stats?.loading?.first;
       if (elapsed > 0) metrics.segmentMbps = Math.round(stats.loaded * 8 / elapsed / 100) / 10;
     });
+    if (streamMobile) {
+      instance.on(window.Hls.Events.BUFFER_APPENDED, () => {
+        if (started || controller.signal.aborted || !video.buffered.length) return;
+        stage = '浏览器开始播放';
+        setStatus('player-feedback', video.paused ? '点击播放器上的播放按钮开始。' : '已收到视频，正在开始播放…');
+      });
+    }
     hls.on(window.Hls.Events.ERROR, (_, info) => {
       const unsupportedVideo = info.details === window.Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR &&
         ['video', 'audiovideo'].includes(info.sourceBufferName);
       if (!info.fatal && !unsupportedVideo) return;
       queueMicrotask(() => {
         if (unsupportedVideo) {
+          if (retryNative()) return;
           stage = '浏览器解码';
           fail('浏览器无法解码这条线路的视频。', { canSwitch: video.videoWidth === 0 });
           return;
@@ -287,20 +384,17 @@ async function startPlayback(line, episode, alternatives, previousFailures) {
         if (status >= 400) { if (!recover(status)) fail(mediaHttpError(status)); }
         else if (/timeout/i.test(info.details)) fail('等待片源响应超时。');
         else if (/ParsingError/.test(info.details)) fail('片源返回的数据格式无法解析。');
-        else if (stage === '浏览器解码') fail('浏览器无法处理这条线路的音视频数据。');
+        else if (stage === '浏览器解码') {
+          if (!retryNative()) fail('浏览器无法处理这条线路的音视频数据。');
+        }
         else mediaFailed();
       });
     });
     hls.on(window.Hls.Events.MANIFEST_PARSED, play);
     hls.loadSource(media.url);
     hls.attachMedia(video);
-  } else if (!isHls || video.canPlayType('application/vnd.apple.mpegurl')) {
-    nativePlayback = true;
-    setupTracks();
-    video.src = media.url;
-    play();
   } else {
-    fail('当前浏览器缺少 HLS 播放支持。请使用 Edge 或 Chrome。');
+    fail('当前浏览器缺少 HLS 播放支持，请使用支持 HLS 的浏览器。');
   }
 }
 
@@ -508,32 +602,13 @@ byId('episode-group').addEventListener('change', event => { episodeGroup = Numbe
 byId('previous-episode').onclick = () => chooseEpisode(currentVideo.lineIndex, currentVideo.episodeIndex - 1);
 byId('next-episode').onclick = () => chooseEpisode(currentVideo.lineIndex, currentVideo.episodeIndex + 1);
 video.addEventListener('ended', () => {
-  if (byId('autoplay-next').checked && !byId('next-episode').disabled) byId('next-episode').click();
+  if (video.ended && byId('autoplay-next').checked) byId('next-episode').click();
 });
 video.addEventListener('timeupdate', () => saveProgress());
 video.addEventListener('pause', () => saveProgress(true));
 window.addEventListener('pagehide', () => { saveProgress(true); detailRequest?.abort(); stopPlayback(); });
 window.addEventListener('pageshow', event => { if (event.persisted) openPlayer(); });
 
-function toggleWebFullscreen(value) {
-  stageLayout.classList.toggle('web-fullscreen', value);
-  const control = byId('web-fullscreen');
-  control.textContent = value ? '退出网页全屏' : '网页全屏';
-  control.setAttribute('aria-pressed', String(value));
-}
-byId('web-fullscreen').onclick = () => toggleWebFullscreen(!stageLayout.classList.contains('web-fullscreen'));
-byId('system-fullscreen').onclick = async () => {
-  try {
-    if (document.fullscreenElement === stageLayout) await document.exitFullscreen();
-    else await stageLayout.requestFullscreen();
-  } catch { toggleWebFullscreen(true); }
-};
-document.addEventListener('fullscreenchange', () => {
-  byId('system-fullscreen').textContent = document.fullscreenElement === stageLayout ? '退出系统全屏' : '系统全屏';
-});
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !document.fullscreenElement) toggleWebFullscreen(false);
-});
 byId('episode-panel').onclick = () => {
   const sidebar = byId('watch-sidebar');
   sidebar.hidden = !sidebar.hidden;
@@ -546,4 +621,215 @@ byId('back-library').onclick = event => {
     history.back();
   }
 };
+
+function formatTime(seconds) {
+  const whole = Math.floor(seconds);
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor(whole / 60);
+  const remainder = String(whole % 60).padStart(2, '0');
+  return hours ? `${hours}:${String(minutes % 60).padStart(2, '0')}:${remainder}` : `${minutes}:${remainder}`;
+}
+
+function setupPlayerControls(video, stage, live) {
+  const screen = byId('screen');
+  const controls = screen.querySelector('.player-controls');
+  const play = byId('play-toggle');
+  const time = byId('playback-time');
+  const position = byId('playback-position');
+  const mute = byId('mute-toggle');
+  const volume = byId('playback-volume');
+  const rate = byId('playback-rate');
+  const pictureInPicture = byId('picture-in-picture');
+  let previewingSeek = false;
+  let controlsTimer;
+
+  function syncCaptionLayout() {
+    const captionsVisible = [...video.textTracks].some(track =>
+      track.mode === 'showing' && ['subtitles', 'captions'].includes(track.kind));
+    screen.classList.toggle('captions-visible', captionsVisible);
+  }
+  for (const event of ['addtrack', 'removetrack', 'change']) {
+    video.textTracks.addEventListener(event, syncCaptionLayout);
+  }
+  syncCaptionLayout();
+
+  function scheduleControlsHide() {
+    clearTimeout(controlsTimer);
+    if (video.paused || video.ended) return;
+    controlsTimer = setTimeout(() => {
+      const usingControls = previewingSeek || controls.matches(':active') || controls.querySelector(':focus-visible');
+      if (!usingControls && !video.paused && !video.ended && !video.seeking && video.readyState >= video.HAVE_FUTURE_DATA) {
+        screen.classList.add('controls-hidden');
+      }
+    }, 3000);
+  }
+  function showControls() {
+    screen.classList.remove('controls-hidden');
+    scheduleControlsHide();
+  }
+  for (const event of ['pointerenter', 'pointermove', 'pointerdown']) {
+    screen.addEventListener(event, pointer => {
+      if (pointer.pointerType !== 'touch') showControls();
+    });
+  }
+  screen.addEventListener('pointerleave', scheduleControlsHide);
+  controls.addEventListener('focusin', showControls);
+  controls.addEventListener('focusout', scheduleControlsHide);
+  controls.addEventListener('pointerup', scheduleControlsHide);
+
+  function syncPlayback() {
+    const playing = !video.paused && !video.ended;
+    const label = playing ? '暂停' : '播放';
+    play.disabled = Boolean(video.error) ||
+      video.networkState === video.NETWORK_EMPTY || video.networkState === video.NETWORK_NO_SOURCE;
+    play.classList.toggle('is-playing', playing);
+    play.setAttribute('aria-label', label);
+    play.title = label;
+    pictureInPicture.disabled = video.readyState < video.HAVE_METADATA;
+    showControls();
+  }
+  function togglePlayback() {
+    if (play.disabled) return;
+    if (video.paused || video.ended) video.play().catch(() => {});
+    else video.pause();
+  }
+  play.addEventListener('click', togglePlayback);
+  video.addEventListener('click', () => {
+    if (screen.classList.contains('controls-hidden')) showControls();
+    else togglePlayback();
+  });
+  for (const event of ['loadstart', 'loadedmetadata', 'emptied', 'play', 'playing', 'pause', 'ended', 'error', 'waiting', 'seeking', 'seeked']) {
+    video.addEventListener(event, syncPlayback);
+  }
+
+  function showPosition() {
+    const current = position.valueAsNumber;
+    const end = Number(position.max);
+    const remaining = end - current;
+    const label = live
+      ? (remaining < 2 ? '直播' : `距直播 ${formatTime(remaining)}`)
+      : `${formatTime(current)} / ${formatTime(end)}`;
+    if (time.textContent === label) return;
+    time.textContent = label;
+    position.setAttribute('aria-valuetext', label);
+  }
+  function syncPosition() {
+    if (previewingSeek) return;
+    const { duration, seekable } = video;
+    const hasDuration = Number.isFinite(duration);
+    const hasWindow = (live || !hasDuration) && seekable.length > 0;
+    const start = hasWindow ? seekable.start(0) : 0;
+    const end = hasWindow ? seekable.end(seekable.length - 1) : hasDuration ? duration : 0;
+    position.min = String(start);
+    position.max = String(end);
+    position.disabled = end <= start || video.readyState < video.HAVE_METADATA;
+    position.value = String(video.currentTime);
+    showPosition();
+  }
+  function cancelSeek() {
+    previewingSeek = false;
+    syncPosition();
+    showControls();
+  }
+  for (const event of ['durationchange', 'loadedmetadata', 'progress', 'timeupdate', 'seeked']) {
+    video.addEventListener(event, syncPosition);
+  }
+  video.addEventListener('emptied', cancelSeek);
+  position.addEventListener('input', () => {
+    previewingSeek = true;
+    showPosition();
+  });
+  position.addEventListener('change', () => {
+    if (previewingSeek && !position.disabled && video.readyState >= video.HAVE_METADATA) {
+      video.currentTime = position.valueAsNumber;
+    }
+    cancelSeek();
+  });
+  position.addEventListener('pointercancel', cancelSeek);
+  position.addEventListener('blur', cancelSeek);
+
+  function syncVolume() {
+    volume.value = video.muted ? '0' : String(Math.round(video.volume * 100));
+    mute.setAttribute('aria-pressed', String(video.muted));
+    mute.title = video.muted ? '取消静音' : '静音';
+  }
+  video.addEventListener('volumechange', syncVolume);
+  mute.addEventListener('click', () => { video.muted = !video.muted; });
+  volume.addEventListener('input', () => {
+    video.volume = volume.valueAsNumber / 100;
+    video.muted = false;
+  });
+  rate.addEventListener('change', () => {
+    try {
+      video.playbackRate = Number(rate.value);
+      video.defaultPlaybackRate = video.playbackRate;
+    } catch { rate.value = String(video.playbackRate); }
+  });
+  video.addEventListener('ratechange', () => { rate.value = String(video.playbackRate); });
+
+  pictureInPicture.hidden = !document.pictureInPictureEnabled || !video.requestPictureInPicture;
+  pictureInPicture.addEventListener('click', async () => {
+    try {
+      if (document.pictureInPictureElement === video) await document.exitPictureInPicture();
+      else await video.requestPictureInPicture();
+    } catch { /* The browser can decline picture-in-picture for the current video. */ }
+  });
+  video.addEventListener('enterpictureinpicture', () => { pictureInPicture.textContent = '退出画中画'; });
+  video.addEventListener('leavepictureinpicture', () => { pictureInPicture.textContent = '画中画'; });
+
+  syncPlayback();
+  syncPosition();
+  syncVolume();
+  setupFullscreen(video, screen, stage, showControls);
+}
+
+function setupFullscreen(video, screen, stage, showControls) {
+  const web = byId('web-fullscreen');
+  const system = byId('system-fullscreen');
+
+  function setWebFullscreen(enabled) {
+    if (enabled === stage.classList.contains('web-fullscreen')) return;
+    stage.classList.toggle('web-fullscreen', enabled);
+    web.textContent = enabled ? '退出网页全屏' : '网页全屏';
+    web.setAttribute('aria-pressed', String(enabled));
+    showControls();
+  }
+
+  web.addEventListener('click', async () => {
+    if (document.fullscreenElement === screen) {
+      try { await document.exitFullscreen(); } catch { return; }
+      setWebFullscreen(true);
+    } else {
+      setWebFullscreen(!stage.classList.contains('web-fullscreen'));
+    }
+  });
+  system.addEventListener('click', async () => {
+    if (document.fullscreenElement === screen) {
+      await document.exitFullscreen().catch(() => {});
+      return;
+    }
+    try {
+      if (screen.requestFullscreen && document.fullscreenEnabled) {
+        await screen.requestFullscreen();
+        setWebFullscreen(false);
+        return;
+      }
+    } catch { /* Try the video fullscreen API on Safari. */ }
+    if (video.webkitSupportsFullscreen && video.webkitEnterFullscreen) {
+      try { video.webkitEnterFullscreen(); return; } catch { /* Use webpage fullscreen. */ }
+    }
+    setWebFullscreen(true);
+  });
+  document.addEventListener('fullscreenchange', () => {
+    const enabled = document.fullscreenElement === screen;
+    system.textContent = enabled ? '退出系统全屏' : '系统全屏';
+    system.setAttribute('aria-pressed', String(enabled));
+    showControls();
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !document.fullscreenElement) setWebFullscreen(false);
+  });
+}
+
+setupPlayerControls(video, stageLayout, live);
 openPlayer();

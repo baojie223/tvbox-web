@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { clearQuarkAccount, createQuarkLogin, pollQuarkLogin, quarkAccount } from './quark-auth.mjs';
+import { clearQuarkAccount, createQuarkLogin, pollQuarkLogin, quarkAccount } from '../src/cloud/quark-auth.mjs';
 
 test('Quark scan confirms once and keeps account credentials server-side', async t => {
   const originalDataDir = process.env.LOCALAPPDATA;

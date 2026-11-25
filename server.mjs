@@ -1,16 +1,16 @@
-import { baiduAccount, BaiduLoginError, clearBaiduAccount, createBaiduLogin, pollBaiduLogin, restoreBaiduAccount } from './baidu-auth.mjs';
-import { baiduMediaUrl, readBaiduManifest, readBaiduSubtitle } from './baidu-media.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { playback, rewritePlaylist, sendMedia } from './media.mjs';
-import { inspectCompatibleMedia } from './media-compat.mjs';
-import { clearQuarkAccount, createQuarkLogin, pollQuarkLogin, quarkAccount, QuarkLoginError, restoreQuarkAccount } from './quark-auth.mjs';
-import { mediaSearchSources, searchSubscription, searchWithinSource } from './search.mjs';
-import { defaultConfig, isQuarkSource, readCatalog, readChannels, readConfig, readDetail, readEpisode } from './sources.mjs';
-import { readBody } from './upstream.mjs';
+import { cloudErrorAction, handleCloudRequest, restoreAccounts } from './src/cloud/routes.mjs';
+import { networkAccess } from './src/http/access.mjs';
+import { AppError, json } from './src/http/response.mjs';
+import { readBody } from './src/http/upstream.mjs';
+import { playback, sendMedia } from './src/media/media.mjs';
+import { inspectCompatibleMedia, inspectMobileMedia } from './src/media/media-compat.mjs';
+import { mediaSearchSources, searchSubscription, searchWithinSource } from './src/sources/search.mjs';
+import { defaultConfig, isBaiduSource, isQuarkSource, readCatalog, readChannels, readConfig, readDetail, readEpisode } from './src/sources/sources.mjs';
 
 const files = new Map([
   ['/', ['public/index.html', 'text/html; charset=utf-8']],
@@ -25,25 +25,15 @@ const files = new Map([
   ['/styles.css', ['public/styles.css', 'text/css; charset=utf-8']],
   ['/hls.js', ['node_modules/hls.js/dist/hls.min.js', 'text/javascript; charset=utf-8']],
   ['/quark-login', ['public/quark-login.html', 'text/html; charset=utf-8']],
-  ['/quark-login.js', ['public/quark-login.js', 'text/javascript; charset=utf-8']],
   ['/baidu-login', ['public/baidu-login.html', 'text/html; charset=utf-8']],
-  ['/baidu-login.js', ['public/baidu-login.js', 'text/javascript; charset=utf-8']],
+  ['/cloud-login.js', ['public/cloud-login.js', 'text/javascript; charset=utf-8']],
 ]);
 const configs = new Map();
+const configIds = new Map();
 const probeCache = new Map();
 const port = Number(process.env.TVBOX_PORT || 4380);
 const loopback = '127.0.0.1';
-
-class AppError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-function json(res, value, status = 200) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(value));
-}
+const access = networkAccess(process.env.TVBOX_LAN_IP, loopback, process.env.TVBOX_PUBLIC_ORIGIN);
 
 async function channelsFor(config, liveId) {
   const live = config.lives.find(item => item.id === liveId && item.url);
@@ -57,59 +47,21 @@ async function channelsFor(config, liveId) {
 }
 
 async function api(req, res, path, params) {
-  if (path.startsWith('/api/baidu/')) {
-    if (path === '/api/baidu/status' && req.method === 'GET') return json(res, { loggedIn: !!baiduAccount() });
-    if (path === '/api/baidu/manifest' && ['GET', 'HEAD'].includes(req.method)) {
-      const manifest = readBaiduManifest(params.get('id'));
-      if (!manifest) return res.writeHead(410).end();
-      const { text, base, headers, session, expires } = manifest;
-      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8' });
-      if (req.method === 'HEAD') return res.end();
-      return res.end(rewritePlaylist(text, base, url => baiduMediaUrl(url)
-        ? playback({ url, headers, baiduSession: session, expires }).url
-        : '/media/unavailable'));
-    }
-    if (path === '/api/baidu/subtitle' && req.method === 'GET') {
-      const controller = new AbortController();
-      res.once('close', () => controller.abort());
-      const { response, name } = await readBaiduSubtitle(params.get('id'), controller.signal);
-      const bytes = await readBody(response, 4 * 1024 * 1024);
-      return json(res, { name, text: bytes.toString('utf8') });
-    }
-    if (req.method !== 'POST') throw new AppError(405, '此操作需要 POST 请求。');
-    if (path === '/api/baidu/login') return json(res, await createBaiduLogin());
-    if (path === '/api/baidu/poll') {
-      const { id } = JSON.parse((await readBody(req, 1024)).toString('utf8'));
-      return json(res, await pollBaiduLogin(id));
-    }
-    if (path === '/api/baidu/logout') {
-      await clearBaiduAccount();
-      return json(res, { loggedIn: false });
-    }
-    throw new AppError(404, '找不到百度操作。');
-  }
-  if (path.startsWith('/api/quark/')) {
-    if (path === '/api/quark/status' && req.method === 'GET') return json(res, { loggedIn: !!quarkAccount() });
-    if (req.method !== 'POST') throw new AppError(405, '此操作需要 POST 请求。');
-    if (path === '/api/quark/login') return json(res, await createQuarkLogin());
-    if (path === '/api/quark/poll') {
-      const { id } = JSON.parse((await readBody(req, 1024)).toString('utf8'));
-      if (typeof id !== 'string') throw new AppError(400, '无效的扫码请求。');
-      return json(res, await pollQuarkLogin(id));
-    }
-    if (path === '/api/quark/logout') {
-      await clearQuarkAccount();
-      return json(res, { loggedIn: false });
-    }
-    throw new AppError(404, '找不到夸克操作。');
-  }
+  if (path.startsWith('/api/baidu/') || path.startsWith('/api/quark/')) return handleCloudRequest(req, res, path, params);
   if (path === '/api/config' && req.method === 'POST') {
     const { url } = JSON.parse((await readBody(req, 8192)).toString('utf8'));
     if (typeof url !== 'string' || url.length > 4096) throw new AppError(400, '请输入 TVBox 配置地址。');
-    const config = await readConfig(url);
-    const id = randomUUID();
-    if (configs.size >= 24) configs.delete(configs.keys().next().value);
-    configs.set(id, config);
+    const cached = configIds.get(url);
+    let id = cached?.id;
+    let config = cached?.until > Date.now() ? configs.get(id) : undefined;
+    if (!config) {
+      config = await readConfig(url);
+      id = randomUUID();
+      if (configs.size >= 24) configs.delete(configs.keys().next().value);
+      if (configIds.size >= 24) configIds.delete(configIds.keys().next().value);
+      configs.set(id, config);
+      configIds.set(url, { id, until: Date.now() + 120_000 });
+    }
     return json(res, {
       id,
       lives: config.lives.filter(item => item.url).map(({ id, name, key }) => ({ id, name, key })),
@@ -117,7 +69,7 @@ async function api(req, res, path, params) {
         id: site.id, key: site.key, name: site.name, searchable: site.searchable,
         categoryRequired: site.kind === 'yidong' || isQuarkSource(site),
         quarkLogin: isQuarkSource(site) || undefined,
-        baiduLogin: ['labi', 'shandian', 'huban', 'kuaiying', 'jutou'].includes(site.kind) || undefined,
+        baiduLogin: isBaiduSource(site) || undefined,
       })),
       unavailable: [
         ...config.sites.filter(item => !item.kind).map(({ name, reason }) => ({ name, reason })),
@@ -193,36 +145,40 @@ async function api(req, res, path, params) {
   if (path === '/api/play') {
     const id = params.get('episode') ?? '';
     if (!id || id.length > 8192) throw new AppError(400, '片源返回了无效的分集编号。');
+    const startedAt = performance.now();
     const episode = await readEpisode(site, id, controller.signal, params.get('quality'));
-    if (episode.layout?.type === 'video/x-matroska') {
+    const resolvedAt = performance.now();
+    const quark = isQuarkSource(site) && !id.startsWith('baidu:');
+    const mobile = quark && params.get('mobile') === '1';
+    const preserveVideo = quark && params.get('mobile') === 'original';
+    if (mobile || episode.layout?.type === 'video/x-matroska') {
       const origin = `http://${loopback}:${server.address().port}`;
-      const key = JSON.stringify([site.kind, id, episode.quarkSession ?? episode.baiduSession ?? 'guest']);
+      const key = JSON.stringify([site.kind, id, episode.quarkSession ?? episode.baiduSession ?? 'guest', mobile, preserveVideo]);
       const cached = probeCache.get(key);
-      if (cached?.until > Date.now()) episode.compatible = cached.value ?? undefined;
-      else {
-        episode.compatible = await inspectCompatibleMedia(origin + playback(episode).url, controller.signal) ?? undefined;
+      let value = cached?.value;
+      if (!cached || cached.until <= Date.now()) {
+        const inspect = mobile ? inspectMobileMedia : inspectCompatibleMedia;
+        value = await inspect(origin + playback(episode).url, controller.signal, { preserveVideo });
         if (probeCache.size >= 128) probeCache.delete(probeCache.keys().next().value);
-        probeCache.set(key, { value: episode.compatible, until: Date.now() + 300000 });
+        probeCache.set(key, { value, until: Date.now() + 300000 });
       }
+      if (mobile) episode.mobileMedia = value;
+      else episode.compatible = value ?? undefined;
     }
     if (episode.baiduManifest) return json(res, {
       url: '/api/baidu/manifest?' + new URLSearchParams({ id: episode.baiduManifest }), hls: true,
       externalSubtitles: episode.externalSubtitles,
     });
+    res.setHeader('Server-Timing', `resolve;dur=${Math.round(resolvedAt - startedAt)}, probe;dur=${Math.round(performance.now() - resolvedAt)}`);
     return json(res, playback(episode));
   }
   throw new AppError(404, '页面不存在。');
 }
 
 const server = createServer(async (req, res) => {
-  const host = req.headers.host;
   const currentPort = server.address().port;
-  const allowedHosts = [`${loopback}:${currentPort}`, `localhost:${currentPort}`];
-  if (!allowedHosts.includes(host)) return res.writeHead(403).end();
-  const origin = `http://${host}`;
-  if ((req.headers.origin && req.headers.origin !== origin) || ['same-site', 'cross-site'].includes(req.headers['sec-fetch-site'])) {
-    return res.writeHead(403).end();
-  }
+  const origin = access.origin(req, currentPort);
+  if (!origin) return res.writeHead(403).end();
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -243,7 +199,7 @@ const server = createServer(async (req, res) => {
     if (res.headersSent) return res.destroy();
     if (req.url.startsWith('/media/')) return res.writeHead(502).end();
     const message = error instanceof SyntaxError ? '片源返回的数据格式有误。' : error.message;
-    const action = error instanceof QuarkLoginError || error instanceof BaiduLoginError ? error.action : undefined;
+    const action = cloudErrorAction(error);
     json(res, { error: message, action }, error.status ?? 502);
   }
 });
@@ -252,10 +208,12 @@ server.on('error', error => {
   console.error(error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用。请检查播放器是否已启动。` : error.message);
   process.exitCode = 1;
 });
-await Promise.all([restoreQuarkAccount(), restoreBaiduAccount()]);
-server.listen(port, loopback, () => {
+await restoreAccounts();
+server.listen(port, access.listenHost, () => {
   const url = `http://${loopback}:${server.address().port}`;
   console.log(`放映室已启动 · ${url}`);
+  if (access.lanIp) console.log(`局域网地址 · http://${access.lanIp}:${server.address().port}`);
+  if (access.publicOrigin) console.log(`Tailscale Serve 地址 · ${access.publicOrigin}`);
   if (process.platform === 'win32' && process.env.TVBOX_OPEN === '1') {
     const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { stdio: 'ignore', windowsHide: true });
     browser.on('error', () => console.log(`请在浏览器中打开 ${url}`));

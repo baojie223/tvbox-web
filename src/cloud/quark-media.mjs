@@ -1,5 +1,5 @@
 import { clearQuarkAccount, quarkAccount, quarkDesktopAgent, QuarkLoginError } from './quark-auth.mjs';
-import { httpUrl } from './upstream.mjs';
+import { httpUrl } from '../http/upstream.mjs';
 
 const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const episodeCache = new Map();
@@ -15,10 +15,16 @@ class QuarkGuest {
     this.id = id;
     this.passcode = passcode;
     this.signal = signal;
+    this.files = new Map();
   }
 
   get cookie() {
     return [...this.#cookies.values()].join('; ');
+  }
+
+  copySession(guest) {
+    this.token = guest.token;
+    this.#cookies = new Map(guest.#cookies);
   }
 
   async call(path, params = {}, body, account) {
@@ -87,6 +93,7 @@ class QuarkGuest {
       for await (const file of this.folder(folderId)) {
         if (file.dir) folders.add(file.fid);
         else if (videoFile.test(file.file_name ?? '')) {
+          this.files.set(folderId + '/' + file.fid, file);
           episodes.push({
             name: file.file_name,
             id: Buffer.from(JSON.stringify([this.id, this.passcode, folderId, file.fid])).toString('base64url'),
@@ -135,9 +142,14 @@ export async function readQuarkEpisode(id, signal) {
   if (![share, folderId, fid].every(value => shareId.test(value)) || passcode.length > 32) {
     throw new Error('无效的夸克分集编号。');
   }
+  const key = JSON.stringify([share, passcode]);
+  const session = episodeCache.get(key);
+  const cachedFile = session?.expires > Date.now() ? session.guest?.files.get(folderId + '/' + fid) : undefined;
   const guest = new QuarkGuest(share, passcode, signal);
-  await guest.init();
-  for await (const file of guest.folder(folderId)) {
+  if (cachedFile) guest.copySession(session.guest);
+  else await guest.init();
+  const files = cachedFile ? [cachedFile] : guest.folder(folderId);
+  for await (const file of files) {
     if (file.fid !== fid || !videoFile.test(file.file_name ?? '')) continue;
     const body = {
       fids: [fid], pwd_id: share, stoken: guest.token, share_fid_token: file.share_fid_token,
@@ -148,6 +160,10 @@ export async function readQuarkEpisode(id, signal) {
       result = await guest.call('file/download', {}, body, account);
     } catch (error) {
       signal?.throwIfAborted();
+      if (cachedFile) {
+        if (episodeCache.get(key) === session) session.guest = undefined;
+        return readQuarkEpisode(id, signal);
+      }
       if (!account) throw error;
       // A file that supports guest playback can still play if account resolution fails.
       result = await guest.call('file/download', {}, body).catch(() => { throw error; });
@@ -160,7 +176,7 @@ export async function readQuarkEpisode(id, signal) {
       throw new Error('夸克返回了无法使用的原画地址或会话。');
     }
     const headers = { 'user-agent': account ? quarkDesktopAgent : userAgent, referer: quarkOrigin + '/' };
-    const { inspectMediaLayout } = await import('./media-layout.mjs');
+    const { inspectMediaLayout } = await import('../media/media-layout.mjs');
     const layout = await inspectMediaLayout(url, { ...headers, cookie: guest.cookie }, signal);
     return {
       url: url.href, headers, layout, privateCookie: guest.cookie, quarkSession: account?.id, hls: false,
@@ -175,9 +191,10 @@ export async function quarkShareEpisodes(share, passcode, signal) {
   const hit = episodeCache.get(key);
   if (hit?.expires > Date.now()) return hit.value;
   if (!episodeRequests.has(key)) {
-    const pending = new QuarkGuest(share, passcode ?? '', AbortSignal.timeout(30000)).episodes().then(value => {
+    const guest = new QuarkGuest(share, passcode ?? '', AbortSignal.timeout(30000));
+    const pending = guest.episodes().then(value => {
       if (episodeCache.size >= 64) episodeCache.delete(episodeCache.keys().next().value);
-      episodeCache.set(key, { value, expires: Date.now() + 120000 });
+      episodeCache.set(key, { value, guest, expires: Date.now() + 120000 });
       return value;
     }).finally(() => episodeRequests.delete(key));
     episodeRequests.set(key, pending);

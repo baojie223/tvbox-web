@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>正在播放 · 放映室</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/watch.css">
@@ -17,13 +17,37 @@
     </header>
     <section class="watch-stage" id="watch-stage" aria-label="播放器">
       <div class="watch-main">
-        <div id="screen" class="screen"><video id="video" controls playsinline preload="metadata"></video></div>
+        <div id="screen" class="screen">
+          <video id="video" playsinline preload="metadata"></video>
+          <div class="player-controls" role="group" aria-label="播放控制">
+            <div class="player-timeline">
+              <input id="playback-position" class="player-slider" type="range" min="0" max="0" step="any" value="0" aria-label="播放进度" disabled>
+              <span id="playback-time" class="player-time">0:00 / 0:00</span>
+            </div>
+            <div class="player-actions">
+              <div class="player-actions-group">
+                <button type="button" id="play-toggle" aria-label="播放" title="播放" disabled><span class="play-mark" aria-hidden="true"></span></button>
+                <button type="button" id="next-episode" disabled>下一集</button>
+                <button type="button" id="mute-toggle" aria-pressed="false">静音</button>
+                <input id="playback-volume" class="player-slider" type="range" min="0" max="100" value="100" aria-label="音量">
+              </div>
+              <div class="player-actions-group player-fullscreen-actions">
+                <button type="button" id="web-fullscreen" aria-pressed="false">网页全屏</button>
+                <button type="button" id="system-fullscreen" aria-pressed="false">系统全屏</button>
+              </div>
+            </div>
+          </div>
+        </div>
         <div id="player-feedback" class="feedback" role="status"></div>
         <div id="buffer-help" class="watch-toolbar" hidden></div>
-        <div class="watch-toolbar">
-          <button type="button" class="outline" id="web-fullscreen" aria-pressed="false">网页全屏</button>
-          <button type="button" class="outline" id="system-fullscreen">系统全屏</button>
+        <div class="watch-toolbar player-settings">
           <button type="button" class="outline" id="episode-panel" aria-controls="watch-sidebar" aria-expanded="true">选集</button>
+          <label>倍速 <select id="playback-rate" aria-label="播放速度">
+            <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="0.75">0.75×</option>
+            <option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option>
+            <option value="1.75">1.75×</option><option value="2">2×</option>
+          </select></label>
+          <button type="button" class="outline" id="picture-in-picture" hidden disabled>画中画</button>
           <label>字幕 <select id="subtitle-track" aria-label="字幕轨道"><option value="">关闭</option></select></label>
           <label id="cloud-subtitle-control" hidden>网盘字幕 <select id="cloud-subtitle" aria-label="网盘字幕"><option value="">选择字幕文件</option></select></label>
           <details class="subtitle-settings"><summary class="outline">字幕设置</summary>
@@ -41,7 +65,6 @@
         <h2>选集</h2>
         <div class="watch-toolbar">
           <button type="button" id="previous-episode" class="outline" disabled>上一集</button>
-          <button type="button" id="next-episode" class="outline" disabled>下一集</button>
           <label><input type="checkbox" id="autoplay-next" checked> 连播</label>
         </div>
         <label id="group-control" hidden>分组 <select id="episode-group" aria-label="集数分组"></select></label>
