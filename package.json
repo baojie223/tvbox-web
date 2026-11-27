@@ -4,7 +4,9 @@
   "private": true,
   "scripts": {
     "start": "node server.mjs",
-    "test": "node --test"
+    "build": "node sites/build.mjs",
+    "test": "node --test",
+    "test:sites": "npm run build && node --test sites/check.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -17,5 +19,8 @@
   },
   "optionalDependencies": {
     "@ffmpeg-installer/win32-x64": "4.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
   }
 }

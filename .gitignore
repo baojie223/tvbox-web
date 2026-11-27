@@ -1,3 +1,4 @@
 node_modules/
 /.server.err
 /.server.out
+/dist/

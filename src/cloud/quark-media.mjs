@@ -1,4 +1,4 @@
-import { clearQuarkAccount, quarkAccount, quarkDesktopAgent, QuarkLoginError } from './quark-auth.mjs';
+import { clearQuarkAccount, hostedQuarkState, quarkAccount, quarkDesktopAgent, QuarkLoginError } from './quark-auth.mjs';
 import { httpUrl } from '../http/upstream.mjs';
 
 const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
@@ -187,6 +187,10 @@ export async function readQuarkEpisode(id, signal) {
 
 export async function quarkShareEpisodes(share, passcode, signal) {
   if (!shareId.test(share) || (passcode ?? '').length > 32) throw new Error('无效的夸克分享编号。');
+  if (hostedQuarkState()) {
+    const deadline = AbortSignal.timeout(30_000);
+    return new QuarkGuest(share, passcode ?? '', signal ? AbortSignal.any([signal, deadline]) : deadline).episodes();
+  }
   const key = JSON.stringify([share, passcode ?? '']);
   const hit = episodeCache.get(key);
   if (hit?.expires > Date.now()) return hit.value;

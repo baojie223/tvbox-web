@@ -100,3 +100,9 @@ npm start
 - `src/media/` 负责签发媒体地址、转发 HLS、读取字节范围及 FFmpeg 兼容播放。
 - `src/http/` 负责访问校验、上游 HTTP 请求和 JSON 响应。
 - `public/` 包含片库、播放页和扫码页，`test/` 包含自动测试。运行 `npm test` 执行测试。
+
+## Sites 版
+
+私有 Sites 版沿用片库、搜索和播放页，支持浏览器可直接解码的直播、点播和夸克线路。夸克扫码会话保存在 D1，首次使用时需要在站点重新扫码。百度网盘和音视频转换留在本机版。
+
+运行 `npm run test:sites` 检查 Worker 的订阅、搜索、媒体转发和扫码流程。部署时绑定 D1 `DB`，并通过 Sites Secret 设置至少 32 个字符的 `TVBOX_SECRET`。该密钥用于保护已保存的会话和签发播放地址。

@@ -4,7 +4,8 @@ import { pipeline } from 'node:stream/promises';
 import { baiduAccount } from '../cloud/baidu-auth.mjs';
 import { baiduMediaUrl } from '../cloud/baidu-media.mjs';
 import { quarkAccount } from '../cloud/quark-auth.mjs';
-import { httpUrl, isPublicUrl, readBody, upstream } from '../http/upstream.mjs';
+import { httpUrl, readBody, upstream } from '../http/upstream.mjs';
+import { rewritePlaylist } from './playlist.mjs';
 
 const secret = randomBytes(32);
 const cookieKey = randomBytes(32);
@@ -52,21 +53,7 @@ function decodeToken(token) {
   return grant.expires > Date.now() ? grant : null;
 }
 
-export function rewritePlaylist(text, base, wrap) {
-  function rewrite(value) {
-    if (/^(?:data|skd):/i.test(value)) return value;
-    try {
-      const url = httpUrl(value, base);
-      return isPublicUrl(url) ? wrap(url.href) : '/media/unavailable';
-    } catch {
-      return '/media/unavailable';
-    }
-  }
-  return text.split(/\r?\n/).map(line => {
-    if (line.startsWith('#')) return line.replace(/([:,]URI=")([^"]+)(")/g, (_, before, value, after) => before + rewrite(value) + after);
-    return line.trim() ? rewrite(line.trim()) : line;
-  }).join('\n');
-}
+export { rewritePlaylist } from './playlist.mjs';
 
 export async function sendMedia(token, req, res, origin, params) {
   const grant = decodeToken(token);

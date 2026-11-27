@@ -68,8 +68,9 @@ async function startPlayback(line, episode, alternatives, previousFailures, { fo
   const controller = new AbortController();
   playRequest = controller;
   const quarkEpisode = currentVideo.source.quarkLogin && episode.id && !episode.id.startsWith('baidu:');
-  const mobile = quarkEpisode && forceMobile;
-  const preferOriginal = quarkEpisode && mobileDevice && !mobile;
+  const canTranscode = !document.querySelector('meta[name="tvbox-direct-play"]');
+  const mobile = canTranscode && quarkEpisode && forceMobile;
+  const preferOriginal = canTranscode && quarkEpisode && mobileDevice && !mobile;
   let started = false;
   let failed = false;
   let nativePlayback = false;
@@ -79,7 +80,7 @@ async function startPlayback(line, episode, alternatives, previousFailures, { fo
   setStatus('player-feedback', mobile ? '正在准备手机兼容播放（最高 720p）…' :
     previousFailures.length ? `正在换线，连接「${line.name}」…` : `正在连接「${line.name}」…`);
   function retryCompatible() {
-    if (!quarkEpisode || mobile || started || failed || version !== playbackVersion) return false;
+    if (!canTranscode || !quarkEpisode || mobile || started || failed || version !== playbackVersion) return false;
     restoreTime = resume;
     startPlayback(line, episode, alternatives, previousFailures, { forceMobile: true });
     return true;
