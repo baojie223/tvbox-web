@@ -13,6 +13,11 @@
 ![Hono](https://img.shields.io/badge/Hono-4-E36002?logo=hono&logoColor=white)
 ![pnpm](https://img.shields.io/badge/pnpm-12-F69220?logo=pnpm&logoColor=white)
 
+<br />
+<br />
+
+<img src="docs/banner.jpg" alt="放映室 · TVBox Web" width="760" />
+
 </div>
 
 ---
