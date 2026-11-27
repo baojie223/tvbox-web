@@ -136,7 +136,7 @@ async function api(request, env, path, params, viewer, key) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const { origin, pathname, searchParams } = new URL(request.url);
     const file = assets[pathname];
     if (file && ['GET', 'HEAD'].includes(request.method)) {
@@ -148,7 +148,12 @@ export default {
     if (request.method === 'POST' && request.headers.get('origin') !== origin) return json({ error: '拒绝跨站请求。' }, 403);
     try {
       const key = signingKey(env);
-      if (pathname.startsWith('/api/')) return await api(request, env, pathname, searchParams, viewer, key);
+      if (pathname.startsWith('/api/')) {
+        const result = api(request, env, pathname, searchParams, viewer, key);
+        // Keep a subscription refresh useful when the browser navigates away.
+        if (pathname === '/api/config') ctx?.waitUntil(result.catch(() => {}));
+        return await result;
+      }
       if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
       const grant = openMedia(pathname.slice('/media/'.length), viewer, key);
       if (!grant) return new Response(null, { status: 404 });
