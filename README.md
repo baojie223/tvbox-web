@@ -1,102 +1,184 @@
-# 放映室
+<div align="center">
 
-在 Windows 上用浏览器打开 TVBox 订阅，按频道或分类浏览，搜索名称，选择播放线路和剧集。
+# 放映室 · TVBox Web
 
-## 启动
+**面向浏览器与移动设备的本地影院级 Web 播放器**
 
-本机安装 Node.js 22 或更新版本后，双击 `启动放映室.cmd`。首次启动会安装依赖，随后用默认浏览器打开 `http://127.0.0.1:4380`。关闭启动窗口即可停止服务。
+内置 Node.js 原生 4K 网盘点播解析、实时直播代理与原画无损封装，开箱即用，支持局域网与 Tailscale 安全访问。
 
-也可以在项目目录执行：
+![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933?logo=node.js&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-7-3178C6?logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)
+![Hono](https://img.shields.io/badge/Hono-4-E36002?logo=hono&logoColor=white)
+![pnpm](https://img.shields.io/badge/pnpm-12-F69220?logo=pnpm&logoColor=white)
+
+</div>
+
+---
+
+## 核心特性
+
+- **内置 8 大原生 4K 网盘点播源**：无需手动配置订阅地址，Node 服务端直接解析分类、详情、选集与网盘取流，支持 **NDJSON 流式全站聚合搜索** 与单源精准检索。
+- **原画直出与无损封装**：保留原视频编码（`-c:v copy`），遇到 Matroska（MKV）或 E-AC-3 等浏览器不兼容音轨时自动通过 FFmpeg 转为 AAC 立体声并以约 0.5 秒 MP4 分片流式输出；自动提取内嵌 SRT / ASS / SSA 字幕并转为 WebVTT（优先默认简体中文），同时支持本地字幕加载、倍速、音量增益与画中画。
+- **高可用直播代理**：内置 IPv4 央卫直播与虎牙、斗鱼、YY 直播清单；支持 **HLS 302 边缘节点固定**与失效线路快速自动切换，并通过 FFmpeg 将 **HTTP-FLV 实时无损转封装为 fragmented MP4** 直接在浏览器播放。
+- **网盘扫码与会话加密存储**：支持夸克网盘（`/quark-login`）与百度网盘（`/baidu-login`）手机 App 扫码登录；在 Windows 上使用当前用户 **DPAPI** 加密保存在 `%LOCALAPPDATA%\TVBoxWeb\`，服务重启自动恢复。
+- **局域网与外网安全访问**：启动时自动探测局域网 IPv4 地址，同 Wi-Fi 下手机/平板扫码或直接输入地址即可观看；结合 Tailscale Serve 与严格 `Host` / `Origin` / 同子网校验，可安全穿透至外网。
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- **Node.js** `>= 22`
+- **pnpm**（可通过 `corepack enable pnpm` 启用）
+- **FFmpeg**（Windows x64 在 `pnpm install` 时自动安装可选依赖 `@ffmpeg-installer/win32-x64`，也可通过环境变量 `TVBOX_FFMPEG` 指定路径）
+
+### Windows 一键启动
+
+双击仓库根目录的 `启动放映室.cmd`，脚本会自动检查依赖、构建前端并启动服务，随后在默认浏览器打开 `http://127.0.0.1:4380`。关闭终端窗口即可停止服务。
+
+### 命令行运行
 
 ```powershell
+# 1. 安装依赖
 pnpm install --frozen-lockfile
+
+# 2. 构建前端静态资源
+pnpm build
+
+# 3. 启动生产服务（默认监听 4380 端口）
 pnpm start
 ```
 
-网盘片源默认启用。另开实例时可设置 `$env:TVBOX_PORT = '4387'`。
+开发调试模式（同时启动后端服务与 Vite 热更新开发服务器）：
 
-## 手机和平板访问
+```powershell
+pnpm dev
+```
 
-放映室启动时自动选择局域网地址。保持电脑运行，并在同一 Wi-Fi 下用手机或 iPad 打开终端显示的地址，例如 `http://192.168.0.103:4380`。若 Windows 防火墙拦截连接，在专用网络上允许来自本地子网的 TCP 4380 入站连接。设置 `TVBOX_PORT` 时使用对应端口。
+---
 
-多网卡环境可在启动前用 `$env:TVBOX_LAN_IP = '192.168.0.103'` 指定地址。设为 `off` 可仅从本机或已配置的 Tailscale Serve 访问。局域网模式接受所选网卡的同子网设备，访问者共享服务端的夸克和百度网盘会话，请在信任的 Wi-Fi 使用。扫码可以在电脑或平板上打开二维码，再用手机 App 确认。播放进度保存在各自的浏览器中。
+## 手机、平板与外网访问
 
-### 用 Tailscale 从外网访问
+### 局域网访问
 
-让 Windows 电脑、手机和平板连接同一个 tailnet。在 Windows 管理员 PowerShell 运行以下命令。首次启用时，按 CLI 提示开启 HTTPS 证书。
+服务启动时会自动选择本机局域网网卡并在终端输出访问地址（例如 `http://192.168.0.102:4380`）。
+
+- 保持电脑运行，在同一 Wi-Fi 下使用手机或平板浏览器打开该地址即可。
+- 如被 Windows 防火墙拦截，请在专用网络放行对应端口（默认 TCP `4380`）的本地子网入站连接。
+- 多网卡环境可通过 `$env:TVBOX_LAN_IP = '192.168.0.102'` 指定网卡 IP；设为 `off` 则仅限本机（或 Tailscale Serve）访问。
+
+> [!NOTE]
+> 局域网与 Tailscale 入口会共享服务端保存的网盘登录会话，请仅在受信任的网络与设备环境中使用；观看进度各自保存在浏览器的 `localStorage` 中。
+
+### Tailscale 外网 HTTPS 访问
+
+1. 确保电脑与移动设备登录同一 Tailscale tailnet，在 Windows 管理员 PowerShell 中配置 Serve：
 
 ```powershell
 tailscale serve --bg http://127.0.0.1:4380
 tailscale serve status
 ```
 
-在项目目录的 PowerShell 中，把环境变量设为输出的 `https://…ts.net` 地址，再启动播放器。
+2. 设置环境变量为输出中的 `https://...ts.net` 域名后启动服务：
 
 ```powershell
-$env:TVBOX_PUBLIC_ORIGIN = 'https://电脑名.tailnet名.ts.net'
+$env:TVBOX_PUBLIC_ORIGIN = 'https://your-device.your-tailnet.ts.net'
 pnpm start
 ```
 
-在手机或平板浏览器打开同一个 HTTPS 地址。电脑需保持唤醒，且放映室进程与 Tailscale 都需在线。按 tailnet 的访问规则允许信任的设备和用户访问此入口，因为访问者共享服务端的网盘会话。若使用自定义 `TVBOX_PORT`，在 Serve 命令中填写相同的本机端口。
+---
 
-### 播放说明
+## 片源一览
 
-影片和直播在独立播放页打开。网页全屏铺满浏览器内容区域并收起设置区，系统全屏覆盖显示器。播放中，控制栏闲置约 3 秒后收起，移动鼠标或轻点画面即可唤出。点播会保存上次观看的位置。播放器支持上游提供的 HLS 清晰度和字幕、兼容播放的内嵌文字字幕，以及本地 UTF-8 SRT、VTT、ASS 和 SSA。
+### 内置 4K 网盘点播源
 
-使用百度网盘线路时，打开 `/baidu-login` 用百度网盘 App 扫码确认。Windows 会用当前用户 DPAPI 加密保存会话。已接入 macCMS 网盘片源和剧透社的百度分享目录，播放优先尝试预览，然后按账户权限请求原文件地址。可用清晰度、流量和速度取决于分享和账户权益。
+| 片源名称    | 实现模块                  | 支持能力                                                      |
+| :---------- | :------------------------ | :------------------------------------------------------------ |
+| **花卷┃4K** | `src/sources/huajuan.mjs` | 分类浏览、搜索、详情、夸克原画取流 / MKV 无损封装             |
+| **玩偶┃4K** | `src/sources/wogg.mjs`    | 分类浏览、搜索、详情、夸克原画取流                            |
+| **蜡笔┃4K** | `src/sources/maccms.mjs`  | 分类浏览、搜索、详情、夸克 / 百度网盘取流                     |
+| **闪电┃4K** | `src/sources/maccms.mjs`  | 分类浏览、搜索、详情、夸克 / 百度网盘取流                     |
+| **虎斑┃4K** | `src/sources/maccms.mjs`  | 分类浏览、搜索、详情、夸克 / 百度网盘取流                     |
+| **快影┃4K** | `src/sources/maccms.mjs`  | 分类浏览、搜索、详情、夸克 / 百度网盘取流                     |
+| **逸动┃4K** | `src/sources/yidong.mjs`  | 分类浏览、搜索、详情、移动云盘 139 签名 HLS 原画直出          |
+| **剧透┃4K** | `src/sources/jutou.mjs`   | 分类浏览、搜索、详情、夸克 / 百度网盘取流（内置串行限流保护） |
 
-首次打开会自动加载王二小放牛娃。通过「订阅设置」可以更换地址，浏览器会记住最后一次成功加载的订阅。
+### 直播清单
 
-## 片源支持
+| 清单名称       | 来源说明                                      | 播放处理                                 |
+| :------------- | :-------------------------------------------- | :--------------------------------------- |
+| **央卫直播**   | `Guovin/iptv-api` IPv4 聚合（双镜像自动切换） | HLS 边缘节点 302 固定 + 快速自动换线     |
+| **虎牙一起看** | 直播清单代理                                  | HTTP-FLV 实时无损转封装为 fragmented MP4 |
+| **斗鱼一起看** | 直播清单代理                                  | HTTP-FLV 实时无损转封装为 fragmented MP4 |
+| **YY轮播**     | 直播清单代理                                  | HTTP-FLV 实时无损转封装为 fragmented MP4 |
 
-- **直播**支持订阅中的 HTTP(S) M3U 和 TVBox 文本频道清单。播放失败时可切换频道的其他线路或换一个清单。
-- **点播**支持公开 MP4，以及 TVBox `type: 0` XML、`type: 1` JSON 采集接口提供的媒体直链。订阅里的哔哩哔哩、少儿和小学一类片源不会展示。
-- **播放**支持 HLS，以及浏览器支持的 MP4、WebM 等格式。播放器会识别没有文件后缀的 HLS。开始播放前遇到错误时，会尝试提供同一集的其他线路。Node 服务负责读取订阅和转发播放请求。
-- 「订阅设置」列出需要 TVBox 扩展运行时的线路。
+### 播放器快捷键与登录入口
 
-逐条验证可在服务运行时另开终端执行 `node audit-sources.mjs <结果 JSON 路径>`。默认读取 4380 端口的服务并检查王二小、饭太硬两份订阅。`TVBOX_AUDIT_PORT` 指定服务端口，`TVBOX_AUDIT_FILTER` 按片源名称筛选，`TVBOX_AUDIT_DEEP=1` 增加片目和分集样本数。取流通过表示样本返回了媒体数据。
+- **片库页**：`/` 聚焦全站聚合搜索框
+- **播放页**：`Space` / `K` 播放或暂停、`←` / `→` 后退 15s 或快进 30s、`M` 静音切换、`F` 系统全屏
+- **扫码登录**：夸克网盘 `/quark-login`、百度网盘 `/baidu-login`
 
-## 网盘 4K 的 Node 原生实现
+---
 
-播放器通过 Node 直接读取王二小订阅中的以下网盘 4K 站点。
+## 技术栈与架构
 
-| 站点             | 实现          | 现状                                                                                          |
-| ---------------- | ------------- | --------------------------------------------------------------------------------------------- |
-| 花卷┃4K          | `huajuan.mjs` | 分类、搜索、详情、夸克线路取流                                                                |
-| 玩偶┃4K          | `wogg.mjs`    | 同上                                                                                          |
-| 蜡笔┃4K          | `maccms.mjs`  | 分类、详情、夸克线路取流                                                                      |
-| 闪电┃4K          | `maccms.mjs`  | 同上                                                                                          |
-| 逸动┃4K          | `yidong.mjs`  | 分类、搜索、详情、移动云盘 139 原画直出（签名 HLS）                                           |
-| 剧透┃4K          | `jutou.mjs`   | 分类、搜索、详情、夸克线路（站点对 IP 限流，只能串行、每次间隔 1.2 秒，频繁刷新会被临时封禁） |
-| 虎斑┃4K、快影┃4K | `maccms.mjs`  | 分类与详情可用；这两个站的夸克分享已失效，支持百度分享目录；UC/115 尚未接入                   |
+```mermaid
+flowchart LR
+  Client["React 19 + Vite + shadcn/ui"] -->|"REST / NDJSON / Media"| Server["Hono + Node HTTP Server"]
+  Server -->|"CORS / Subnet / Host Guard"| Guard["access.mjs + Zod"]
+  Server -->|"VOD & Live"| Sources["src/sources/ (8x 4K + Live)"]
+  Server -->|"QR Auth & Share API"| Cloud["src/cloud/ (Quark / Baidu DPAPI)"]
+  Server -->|"HLS / Range / Remux"| Media["src/media/ (Proxy + FFmpeg + LRU Cache)"]
+```
 
-蜡笔、闪电、虎斑、快影共用同一套 macCMS 网盘模板（列表 `/index.php/vod/show/id/{分类}/page/{页}.html`，详情 `/index.php/vod/detail/id/{id}.html`，网盘链接在 `#download-list`），因此由 `maccms.mjs` 的 `macCmsSite()` 统一处理，只在 `sources.mjs` 里配置域名和分类表。集名和文件大小不在 HTML 里，一律来自网盘接口。
+### 目录结构
 
-暂未接入的站点及原因：观影┃4K、七味┃4K、木偶┃4K、立播┃4K 有 JS 人机验证或 Cloudflare 拦截；玩偶┃4K 的站点换上了 Cloudflare 盾；多多┃4K 的页面请求全部走 `103.36.222.35:9595` 的 guard 隧道；盘库┃4K 依赖 Cloudflare Turnstile token，站点自己的爬虫也拿不到资源；原盘┃4K 的网盘里有成对 `.iso` 光碟镜像，浏览器无法播放；蜗牛┃4K 的网盘链接对游客显示「登录后可见」，盘迷┃4K 的资源帖要求回复可见。
+```text
+tvbox-web/
+├── server.mjs               # Hono + Node HTTP 服务入口、API 路由与静态资源托管
+├── audit-sources.mjs        # 片源连通性与取流样本批量巡检脚本
+├── scripts/dev.mjs          # 前后端并行开发启动脚本
+├── src/
+│   ├── sources/             # 点播站点爬虫、直播 M3U/文本解析与流式聚合搜索
+│   ├── cloud/               # 夸克 / 百度网盘扫码登录、DPAPI 会话加解密与取流
+│   ├── media/               # 媒体签名令牌、HLS 重写、分块范围缓存与 FFmpeg 无损封装
+│   └── http/                # 访问控制（本机/局域网/Tailscale）、Zod 校验与公网防 SSRF
+├── web/                     # Vite + React 19 + TypeScript + Tailwind v4 + shadcn/ui 前端
+└── test/                    # node --test 单元测试与媒体封装集成测试
+```
 
-打开王二小订阅的「花卷┃4K」，通过「搜此片源」搜索《饕餮嘟嘟驾到，太子爹爹转运啦》，可用夸克线路的第 49、50 集验证取流。选择「逸动┃4K」时，详情里的文件是移动云盘签发的 HLS 地址，有效期 8 小时。
+---
 
-选择「玩偶┃4K」可浏览分类、搜索和选集。玩偶的夸克线路复用花卷的扫码会话、原画取流、音频转换和文字字幕。可搜索《告别错爱后我光芒万丈》测试第 1 集。当前接入玩偶的夸克分享，其他网盘线路仍需适配。
+## 环境变量与常用脚本
 
-原画超过游客下载限制时，打开「夸克扫码登录」，使用手机夸克 App 扫码确认，再回播放器重试。账户会话通过 Windows 当前用户的 DPAPI 加密，保存在 `%LOCALAPPDATA%\TVBoxWeb\quark-session.dpapi`。服务重启时自动恢复，扫码页的「退出本机登录」会清除保存的会话。原画能否直接取流取决于夸克的文件和账号权限。
+### 环境变量
 
-花卷 Matroska 原画使用 E-AC-3 等音轨时，播放器通过 FFmpeg 输出 AAC 立体声并直接复用视频码流。Windows x64 在 `pnpm install --frozen-lockfile` 时安装本地 FFmpeg，也可以通过 `TVBOX_FFMPEG` 指定可执行文件。HEVC 原画需要浏览器支持 HEVC 播放。
+| 变量名                | 默认值              | 说明                                                                |
+| :-------------------- | :------------------ | :------------------------------------------------------------------ |
+| `TVBOX_PORT`          | `4380`              | 服务监听端口                                                        |
+| `TVBOX_LAN_IP`        | 自动探测            | 指定局域网网卡 IPv4 地址；设为 `off` 禁用局域网监听                 |
+| `TVBOX_PUBLIC_ORIGIN` | 无                  | Tailscale Serve 对外 HTTPS 地址（如 `https://host.tailnet.ts.net`） |
+| `TVBOX_OPEN`          | `0`                 | 设为 `1` 时在 Windows 启动后自动打开默认浏览器                      |
+| `TVBOX_FFMPEG`        | 内置依赖或 `ffmpeg` | 自定义 FFmpeg 可执行文件路径                                        |
 
-支持 SubRip、ASS 等内嵌文字字幕的 H.264 和 HEVC Matroska 原画会随播放加载字幕。可在播放器的字幕菜单中切换或关闭，有简体中文时默认显示简体中文。ASS 转为 WebVTT 后使用浏览器的字幕样式。
+### 常用命令
 
-## 拖动后缓冲
+| 命令                                   | 用途                                                                                                          |
+| :------------------------------------- | :------------------------------------------------------------------------------------------------------------ |
+| `pnpm dev`                             | 启动后端服务与 Vite 开发服务器                                                                                |
+| `pnpm build`                           | 构建前端产物至 `dist/client`                                                                                  |
+| `pnpm start`                           | 启动本地生产服务                                                                                              |
+| `pnpm test`                            | 运行 `node --test` 自动化测试套件                                                                             |
+| `pnpm typecheck`                       | 运行 TypeScript 类型检查（`tsc --noEmit`）                                                                    |
+| `pnpm lint`                            | 运行 `oxlint` 代码检查                                                                                        |
+| `pnpm fmt` / `pnpm fmt:check`          | 使用 `oxfmt` 格式化或校验代码格式                                                                             |
+| `node audit-sources.mjs [report.json]` | 对当前运行服务中的所有片源执行取流审计（支持 `TVBOX_AUDIT_PORT`、`TVBOX_AUDIT_FILTER`、`TVBOX_AUDIT_DEEP=1`） |
 
-原画兼容播放会保留视频编码，以最长约 0.5 秒的 MP4 片段输出，减少长关键帧间隔带来的首段等待。连续拖动在停留 120 毫秒后请求最终位置，已缓冲的位置直接复用。FFmpeg 的原画输入和手机转码输入共享同一套有界分块缓存实现，同一媒体授权内重复读取文件头和索引可以复用数据；最多保留 128 个 512 KiB 块，有效期 90 秒，命中时更新淘汰顺序。
+---
 
-排查时在浏览器控制台查看 `window.tvboxPlayback`：`lastSeekMs` 是最后一次定位到恢复播放的耗时，`lastSeekReadyMs` 是定位到 `seeked` 的耗时，`seekTarget` 是目标秒数。暂停时定位只记录就绪耗时。兼容媒体响应的 `Server-Timing: first_output` 记录服务端启动 FFmpeg 到首批输出的时间，它与首个完整可播放片段的时间不同。
+## 免责声明
 
-运行 `node --test test/media-compat.test.mjs` 可生成本地长关键帧间隔视频，对比旧封装参数与当前参数，并验证输出可解码。测试模拟限速 HTTP 输入，结果用于验证封装等待，不代表实际网盘或 iPad 播放速度。实现依据：[FFmpeg MP4 分片选项](https://ffmpeg.org/ffmpeg-formats.html#mov_002c-mp4_002c-ismv)。真机复测选择同一影片、线路和画质，分别测试前跳两分钟、后退一分钟和连续拖动，记录恢复画面的时间。
-
-## 代码结构
-
-- `server.mjs` 基于 Hono + Zod 启动服务并处理订阅、搜索和播放 API。
-- `src/sources/` 解析订阅、直播清单和点播片源，提供全局与片源内搜索。
-- `src/cloud/` 处理网盘扫码、会话和分享取流。
-- `src/media/` 负责签发媒体地址、转发 HLS、读取字节范围及 FFmpeg 兼容播放。
-- `src/http/` 负责访问校验、Zod 参数校验、上游 HTTP 请求和错误定义。
-- `web/` 是 Vite + React + TypeScript + shadcn/ui 前端，`test/` 包含自动测试。运行 `pnpm test` 执行测试，`pnpm lint` 和 `pnpm fmt:check` 检查代码规范。
+本项目仅作为本地 Web 播放器与网络协议代理的技术学习及个人自用工具。项目本身不存储、上传、分发或提供任何影视文件与直播流内容；所有片源与网盘资源均来自第三方公开网络或用户自有网盘分享。请遵守当地法律法规，仅在合法合规的范围内使用。
