@@ -1,7 +1,14 @@
-import { clearQuarkAccount, hostedQuarkState, quarkAccount, quarkDesktopAgent, QuarkLoginError } from './quark-auth.mjs';
+import {
+  clearQuarkAccount,
+  hostedQuarkState,
+  quarkAccount,
+  quarkDesktopAgent,
+  QuarkLoginError,
+} from './quark-auth.mjs';
 import { httpUrl } from '../http/upstream.mjs';
 
-const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const userAgent =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const episodeCache = new Map();
 const episodeRequests = new Map();
 const quarkOrigin = 'https://pan.quark.cn';
@@ -31,14 +38,22 @@ class QuarkGuest {
     const host = path === 'file/download' ? 'https://drive-pc.quark.cn' : 'https://drive.quark.cn';
     const url = new URL('/1/clouddrive/' + path, host);
     url.search = new URLSearchParams({ pr: 'ucpro', fr: 'pc', uc_param_str: '', ...params });
-    const headers = { 'user-agent': account ? quarkDesktopAgent : userAgent, referer: quarkOrigin + '/', origin: quarkOrigin, 'content-type': 'application/json' };
+    const headers = {
+      'user-agent': account ? quarkDesktopAgent : userAgent,
+      referer: quarkOrigin + '/',
+      origin: quarkOrigin,
+      'content-type': 'application/json',
+    };
     const cookie = [account?.cookie, this.cookie].filter(Boolean).join('; ');
     if (cookie) headers.cookie = cookie;
     const timeout = AbortSignal.timeout(10_000);
     const signal = this.signal ? AbortSignal.any([this.signal, timeout]) : timeout;
     const response = await fetch(url, {
-      headers, method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
-      redirect: 'error', signal,
+      headers,
+      method: body ? 'POST' : 'GET',
+      body: body ? JSON.stringify(body) : undefined,
+      redirect: 'error',
+      signal,
     });
     for (const cookie of response.headers.getSetCookie()) {
       const [pair, ...attributes] = cookie.split(';').map(value => value.trim());
@@ -54,14 +69,23 @@ class QuarkGuest {
       if (account) await clearQuarkAccount(account.id);
       throw new QuarkLoginError('夸克要求有效的登录会话，请扫码登录后重试。');
     }
-    if (!response.ok || result.code !== 0) throw new Error(`夸克${path === 'file/download' ? '生成下载地址' : '读取分享'}失败（HTTP ${response.status}${Number.isInteger(result.code) ? `，代码 ${result.code}` : ''}）。`);
+    if (!response.ok || result.code !== 0)
+      throw new Error(
+        `夸克${path === 'file/download' ? '生成下载地址' : '读取分享'}失败（HTTP ${response.status}${Number.isInteger(result.code) ? `，代码 ${result.code}` : ''}）。`,
+      );
     return result.data;
   }
 
   async init() {
-    const data = await this.call('share/sharepage/token', {}, {
-      pwd_id: this.id, passcode: this.passcode, support_visit_limit_private_share: true,
-    });
+    const data = await this.call(
+      'share/sharepage/token',
+      {},
+      {
+        pwd_id: this.id,
+        passcode: this.passcode,
+        support_visit_limit_private_share: true,
+      },
+    );
     if (!data?.stoken) throw new Error('夸克分享没有返回访客令牌。');
     this.token = data.stoken;
   }
@@ -70,8 +94,14 @@ class QuarkGuest {
     const seen = new Set();
     for (let page = 1; ; page++) {
       const data = await this.call('share/sharepage/detail', {
-        pwd_id: this.id, stoken: this.token, pdir_fid: folderId,
-        _page: page, _size: 50, _fetch_total: 1, _sort: 'file_type:asc,file_name:asc', ver: 2,
+        pwd_id: this.id,
+        stoken: this.token,
+        pdir_fid: folderId,
+        _page: page,
+        _size: 50,
+        _fetch_total: 1,
+        _sort: 'file_type:asc,file_name:asc',
+        ver: 2,
       });
       const items = data?.list ?? [];
       let fresh = 0;
@@ -94,9 +124,11 @@ class QuarkGuest {
         if (file.dir) folders.add(file.fid);
         else if (videoFile.test(file.file_name ?? '')) {
           this.files.set(folderId + '/' + file.fid, file);
+          const size = Number(file.size);
           episodes.push({
             name: file.file_name,
             id: Buffer.from(JSON.stringify([this.id, this.passcode, folderId, file.fid])).toString('base64url'),
+            ...(Number.isFinite(size) && size > 0 ? { size } : {}),
           });
         }
       }
@@ -111,8 +143,11 @@ export async function readQuarkLines($, signal, { continueOnError = false } = {}
     const value = $(element).attr('data-clipboard-text') || $(element).attr('href');
     if (!value?.startsWith(quarkOrigin + '/s/')) continue;
     let url;
-    try { url = new URL(value); }
-    catch { continue; }
+    try {
+      url = new URL(value);
+    } catch {
+      continue;
+    }
     if (url.origin !== quarkOrigin) continue;
     const share = url.pathname.split('/')[2];
     if (shareId.test(share ?? '')) shares.set(share, url.searchParams.get('pwd') || shares.get(share) || '');
@@ -122,7 +157,8 @@ export async function readQuarkLines($, signal, { continueOnError = false } = {}
   for (const [share, passcode] of shares) {
     try {
       const episodes = await quarkShareEpisodes(share, passcode, signal);
-      if (episodes.length) lines.push({ name: shares.size > 1 ? `夸克原画 ${lines.length + 1}` : '夸克原画', episodes });
+      if (episodes.length)
+        lines.push({ name: shares.size > 1 ? `夸克原画 ${lines.length + 1}` : '夸克原画', episodes });
     } catch (error) {
       signal?.throwIfAborted();
       if (!continueOnError) throw error;
@@ -152,7 +188,10 @@ export async function readQuarkEpisode(id, signal) {
   for await (const file of files) {
     if (file.fid !== fid || !videoFile.test(file.file_name ?? '')) continue;
     const body = {
-      fids: [fid], pwd_id: share, stoken: guest.token, share_fid_token: file.share_fid_token,
+      fids: [fid],
+      pwd_id: share,
+      stoken: guest.token,
+      share_fid_token: file.share_fid_token,
     };
     let account = quarkAccount();
     let result;
@@ -166,7 +205,9 @@ export async function readQuarkEpisode(id, signal) {
       }
       if (!account) throw error;
       // A file that supports guest playback can still play if account resolution fails.
-      result = await guest.call('file/download', {}, body).catch(() => { throw error; });
+      result = await guest.call('file/download', {}, body).catch(() => {
+        throw error;
+      });
       account = undefined;
     }
     const raw = result?.[0]?.download_url;
@@ -179,7 +220,12 @@ export async function readQuarkEpisode(id, signal) {
     const { inspectMediaLayout } = await import('../media/media-layout.mjs');
     const layout = await inspectMediaLayout(url, { ...headers, cookie: guest.cookie }, signal);
     return {
-      url: url.href, headers, layout, privateCookie: guest.cookie, quarkSession: account?.id, hls: false,
+      url: url.href,
+      headers,
+      layout,
+      privateCookie: guest.cookie,
+      quarkSession: account?.id,
+      hls: false,
     };
   }
   throw new Error('夸克分享中找不到该视频文件。');
@@ -196,11 +242,14 @@ export async function quarkShareEpisodes(share, passcode, signal) {
   if (hit?.expires > Date.now()) return hit.value;
   if (!episodeRequests.has(key)) {
     const guest = new QuarkGuest(share, passcode ?? '', AbortSignal.timeout(30000));
-    const pending = guest.episodes().then(value => {
-      if (episodeCache.size >= 64) episodeCache.delete(episodeCache.keys().next().value);
-      episodeCache.set(key, { value, guest, expires: Date.now() + 120000 });
-      return value;
-    }).finally(() => episodeRequests.delete(key));
+    const pending = guest
+      .episodes()
+      .then(value => {
+        if (episodeCache.size >= 64) episodeCache.delete(episodeCache.keys().next().value);
+        episodeCache.set(key, { value, guest, expires: Date.now() + 120000 });
+        return value;
+      })
+      .finally(() => episodeRequests.delete(key));
     episodeRequests.set(key, pending);
   }
   const value = await episodeRequests.get(key);

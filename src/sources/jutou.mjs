@@ -7,7 +7,8 @@ import { httpUrl, isPublicUrl, readRemote } from '../http/upstream.mjs';
 // The origin answers one request about every 1.1s before it stops replying, so every
 // fetch goes through a serial gate instead of running in parallel.
 const origins = ['http://1.star2.cn', 'http://www.star2.cn'];
-const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const userAgent =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const categories = [
   { id: 'xg', name: '今日更新' },
   { id: 'dj', name: '短剧' },
@@ -44,7 +45,10 @@ function schedule(task) {
     lastAt = Date.now();
     return task();
   });
-  queue = run.then(() => {}, () => {});
+  queue = run.then(
+    () => {},
+    () => {},
+  );
   return run;
 }
 
@@ -53,11 +57,15 @@ async function fetchPage(path, signal) {
     let failure;
     for (const origin of new Set([preferred, ...origins])) {
       try {
-        const { bytes, url } = await readRemote(new URL(path, origin), {
-          'user-agent': userAgent,
-          referer: `${origin}/`,
-          'accept-language': 'zh-CN,zh;q=0.9',
-        }, { timeout: 12_000, signal });
+        const { bytes, url } = await readRemote(
+          new URL(path, origin),
+          {
+            'user-agent': userAgent,
+            referer: `${origin}/`,
+            'accept-language': 'zh-CN,zh;q=0.9',
+          },
+          { timeout: 12_000, signal },
+        );
         preferred = origin;
         return { $: load(bytes.toString('utf8')), url };
       } catch (error) {
@@ -156,7 +164,10 @@ export async function readJutouDetail(id, signal) {
   for (const share of shares) {
     const host = share.kind.host;
     const label = share.kind.name;
-    if (!['pan.quark.cn', 'pan.baidu.com'].includes(host)) { skipped.add(label); continue; }
+    if (!['pan.quark.cn', 'pan.baidu.com'].includes(host)) {
+      skipped.add(label);
+      continue;
+    }
     try {
       let episodes;
       if (host === 'pan.baidu.com') episodes = await baiduShareEpisodes(share.url, signal);
@@ -166,7 +177,10 @@ export async function readJutouDetail(id, signal) {
         if (!match || !shareId.test(match[1])) continue;
         episodes = await quarkShareEpisodes(match[1], url.searchParams.get('pwd') ?? '', signal);
       }
-      if (!episodes.length) { failures.set(label, '分享没有可播放的视频'); continue; }
+      if (!episodes.length) {
+        failures.set(label, '分享没有可播放的视频');
+        continue;
+      }
       const prior = lines.filter(line => line.kind === label).length;
       const name = host === 'pan.baidu.com' ? '百度网盘' : '夸克原画';
       lines.push({ name: prior ? name + ' ' + (prior + 1) : name, kind: label, episodes });

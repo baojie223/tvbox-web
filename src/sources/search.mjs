@@ -1,7 +1,9 @@
 import { readCatalog } from './sources.mjs';
 
 function normalized(value) {
-  return String(value ?? '').normalize('NFKC').toLowerCase();
+  return String(value ?? '')
+    .normalize('NFKC')
+    .toLowerCase();
 }
 
 export function mediaSearchSources(config) {
@@ -17,7 +19,8 @@ function batch(source, live, type = 'source') {
 
 async function matchingChannels(config, source, term, channelsFor) {
   const channels = await channelsFor(config, source.id);
-  return channels.filter(channel => normalized(channel.name).includes(term))
+  return channels
+    .filter(channel => normalized(channel.name).includes(term))
     .map(({ id, name, logo, group, lines }) => ({ id, name, logo, group, lineCount: lines.length }));
 }
 
@@ -53,7 +56,13 @@ export async function searchSubscription(config, { keyword, signal }, channelsFo
   if (!signal.aborted) await emit({ type: 'done' });
 }
 
-export async function searchWithinSource(config, { source, live, keyword, signal }, channelsFor, emit, catalog = readCatalog) {
+export async function searchWithinSource(
+  config,
+  { source, live, keyword, signal },
+  channelsFor,
+  emit,
+  catalog = readCatalog,
+) {
   const base = batch(source, live, 'page');
   const term = normalized(keyword);
   const seen = new Set();
@@ -80,7 +89,9 @@ export async function searchWithinSource(config, { source, live, keyword, signal
 
   if (live) {
     let items;
-    try { items = await matchingChannels(config, source, term, channelsFor); } catch {}
+    try {
+      items = await matchingChannels(config, source, term, channelsFor);
+    } catch {}
     await publish(items ?? [], 'channels', !items);
   } else {
     const first = source.searchable ? await readPage({ search: keyword, page: 1 }) : null;

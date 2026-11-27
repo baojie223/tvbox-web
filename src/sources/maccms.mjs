@@ -3,7 +3,8 @@ import { load } from 'cheerio';
 import { quarkShareEpisodes } from '../cloud/quark-media.mjs';
 import { httpUrl, isPublicUrl, readRemote } from '../http/upstream.mjs';
 
-const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const userAgent =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const detailPath = /\/vod\/detail\/id\/(\d+)\.html/;
 const catalogId = /^\d+$/;
 const shareId = /^[A-Za-z0-9_-]{1,128}$/;
@@ -64,11 +65,15 @@ export function macCmsSite({ label, origins, categories: fixedCategories = null 
     let failure;
     for (const origin of new Set([preferredOrigin, ...origins])) {
       try {
-        const { bytes, url } = await readRemote(new URL(path, origin), {
-          'user-agent': userAgent,
-          referer: origin + '/',
-          'accept-language': 'zh-CN,zh;q=0.9',
-        }, { timeout: 12_000, signal });
+        const { bytes, url } = await readRemote(
+          new URL(path, origin),
+          {
+            'user-agent': userAgent,
+            referer: origin + '/',
+            'accept-language': 'zh-CN,zh;q=0.9',
+          },
+          { timeout: 12_000, signal },
+        );
         const $ = load(unwrap(bytes));
         preferredOrigin = origin;
         return { $, url, bytes };
@@ -109,7 +114,10 @@ export function macCmsSite({ label, origins, categories: fixedCategories = null 
     for (const share of shares) {
       const host = share.kind.host;
       const label = share.kind.name;
-      if (!['pan.quark.cn', 'pan.baidu.com'].includes(host)) { skipped.add(label); continue; }
+      if (!['pan.quark.cn', 'pan.baidu.com'].includes(host)) {
+        skipped.add(label);
+        continue;
+      }
       try {
         let episodes;
         if (host === 'pan.baidu.com') episodes = await baiduShareEpisodes(share.url, signal);
@@ -119,7 +127,10 @@ export function macCmsSite({ label, origins, categories: fixedCategories = null 
           if (!match || !shareId.test(match[1])) continue;
           episodes = await quarkShareEpisodes(match[1], url.searchParams.get('pwd') ?? '', signal);
         }
-        if (!episodes.length) { failures.set(label, '分享没有可播放的视频'); continue; }
+        if (!episodes.length) {
+          failures.set(label, '分享没有可播放的视频');
+          continue;
+        }
         const prior = lines.filter(line => line.kind === label).length;
         const name = host === 'pan.baidu.com' ? '百度网盘' : '夸克原画';
         lines.push({ name: prior ? name + ' ' + (prior + 1) : name, kind: label, episodes });
@@ -137,7 +148,8 @@ export function macCmsSite({ label, origins, categories: fixedCategories = null 
     return {
       title,
       subtitle,
-      description, action,
+      description,
+      action,
       lines: lines.map(({ name, episodes }) => ({ name, episodes })),
     };
   }
@@ -167,8 +179,8 @@ export function parseCatalogue(body, base) {
     const card = link.closest('.module-item, .module-search-item, .module-card-item');
     if (!card.length) continue;
     const image = card.find('img').first();
-    const title = card.find('.module-item-title, h3 a').first().attr('title')
-      || link.attr('title') || image.attr('alt') || '';
+    const title =
+      card.find('.module-item-title, h3 a').first().attr('title') || link.attr('title') || image.attr('alt') || '';
     if (!title) continue;
     const src = image.attr('data-src') || image.attr('data-original') || image.attr('src');
     items.set(id, {
@@ -179,11 +191,17 @@ export function parseCatalogue(body, base) {
     });
   }
   const html = $.html();
-  const current = Number($('a.page-number.page-current').first().text().trim() || /page-number page-current[^>]*>\s*(\d+)/.exec(html)?.[1] || 1);
-  const pages = $('a.page-number.page-next, a.page-number.display').toArray().map(element => {
-    const link = $(element);
-    return Number(/\/page\/(\d+)(?:\/|\.html|[?#]|$)/.exec(link.attr('href') ?? '')?.[1] ?? link.text().trim()) || 0;
-  });
+  const current = Number(
+    $('a.page-number.page-current').first().text().trim() ||
+      /page-number page-current[^>]*>\s*(\d+)/.exec(html)?.[1] ||
+      1,
+  );
+  const pages = $('a.page-number.page-next, a.page-number.display')
+    .toArray()
+    .map(element => {
+      const link = $(element);
+      return Number(/\/page\/(\d+)(?:\/|\.html|[?#]|$)/.exec(link.attr('href') ?? '')?.[1] ?? link.text().trim()) || 0;
+    });
   const last = Math.max(current, ...pages);
   return { items: [...items.values()], current, last };
 }
@@ -195,16 +213,31 @@ export function parseDetailPage(body, base) {
   const title = $('h1.page-title, h1').first().text().trim();
   const year = /\/year\/(\d{4})\.html/.exec(text)?.[1] ?? '';
   const area = decodeUri(/\/area\/([^/]+)\/id\//.exec(text)?.[1] ?? '');
-  const remarks = $('.video-info-items').filter((_, element) => /备注/.test($(element).text())).first()
-    .find('.video-info-item').first().text().trim();
-  const synopsis = ($('p.sqjj_a').first().text() || $('p.zkjj_a').first().text() || $('.module-info-introduction').first().text())
-    .replace(/ /g, ' ').replace(/\[(收起部分|展开全部)\]/g, '').trim();
+  const remarks = $('.video-info-items')
+    .filter((_, element) => /备注/.test($(element).text()))
+    .first()
+    .find('.video-info-item')
+    .first()
+    .text()
+    .trim();
+  const synopsis = (
+    $('p.sqjj_a').first().text() ||
+    $('p.zkjj_a').first().text() ||
+    $('.module-info-introduction').first().text()
+  )
+    .replace(/ /g, ' ')
+    .replace(/\[(收起部分|展开全部)\]/g, '')
+    .trim();
   const found = new Map();
   for (const element of $('#download-list [data-clipboard-text], #download-list a[href]').toArray()) {
     const value = $(element).attr('data-clipboard-text') || $(element).attr('href');
     if (!value || !/^https?:\/\//.test(value)) continue;
     let url;
-    try { url = new URL(value, base); } catch { continue; }
+    try {
+      url = new URL(value, base);
+    } catch {
+      continue;
+    }
     const kind = provider(url.href);
     if (!kind) continue;
     found.set(url.href.split('#')[0], { kind, url: url.href.split('#')[0] });
@@ -218,5 +251,9 @@ export function parseDetailPage(body, base) {
 }
 
 function decodeUri(value) {
-  try { return decodeURIComponent(value); } catch { return value; }
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
 }

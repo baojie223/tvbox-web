@@ -6,7 +6,8 @@ import { httpUrl, isPublicUrl } from '../http/upstream.mjs';
 const apiBase = 'https://vidsite.cloudseekr.com/vidsite/vs/';
 const shareEndpoint = 'https://share-kd-njs.yun.139.com/yun-share/richlifeApp/devapp/IOutLink/getOutLinkInfoV6';
 const fprint = '4f3d2a1b9c8d7e6f5a4b3c2d1e0f9a8b';
-const userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const userAgent =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const pageSize = 20;
 const columns = [
   { id: '1', name: '电影' },
@@ -65,13 +66,17 @@ export async function readYidongCatalog({ category, page, search }, signal) {
   const categories = search ? [] : columns;
   const columnId = search ? 0 : Number(category || columns[0].id);
   if (!search && !columns.some(column => Number(column.id) === columnId)) throw new Error('逸动没有返回有效分类。');
-  const data = await call('qryPageColumnVideo', {
-    columnId,
-    cateIdList: [0, 0, 0],
-    pageIndex: page,
-    pageSize,
-    ...(search ? { searchKey: search } : {}),
-  }, signal);
+  const data = await call(
+    'qryPageColumnVideo',
+    {
+      columnId,
+      cateIdList: [0, 0, 0],
+      pageIndex: page,
+      pageSize,
+      ...(search ? { searchKey: search } : {}),
+    },
+    signal,
+  );
   const list = Array.isArray(data?.list) ? data.list : [];
   return {
     categories,
@@ -95,12 +100,23 @@ async function folder(linkId, parentId, signal) {
   const folders = [];
   const seenPages = new Set();
   for (let start = 1; start <= 20_000; start += 200) {
-    const result = await post(shareEndpoint, {
-      getOutLinkInfoReq: {
-        account: '', linkID: linkId, passwd: '', caSrt: 0, coSrt: 0, srtDr: 1,
-        bNum: start, pCaID: parentId, eNum: start + 199,
+    const result = await post(
+      shareEndpoint,
+      {
+        getOutLinkInfoReq: {
+          account: '',
+          linkID: linkId,
+          passwd: '',
+          caSrt: 0,
+          coSrt: 0,
+          srtDr: 1,
+          bNum: start,
+          pCaID: parentId,
+          eNum: start + 199,
+        },
       },
-    }, signal);
+      signal,
+    );
     if (result.resultCode !== '0') throw new Error(`移动云盘解析失败（${result.resultCode} ${result.desc ?? ''}）。`);
     const data = result.data ?? {};
     const page = Array.isArray(data.coLst) ? data.coLst : [];
@@ -113,8 +129,15 @@ async function folder(linkId, parentId, signal) {
       try {
         const url = httpUrl(file.presentURL);
         if (url.protocol !== 'https:' || !isPublicUrl(url)) continue;
-        files.push({ name: file.coName ?? '', size: Number(file.coSize) || 0, url: url.href, share: data.lkName ?? '' });
-      } catch { /* ignore malformed entries */ }
+        files.push({
+          name: file.coName ?? '',
+          size: Number(file.coSize) || 0,
+          url: url.href,
+          share: data.lkName ?? '',
+        });
+      } catch {
+        /* ignore malformed entries */
+      }
     }
     folders.push(...dirs);
     if (page.length + dirs.length < 200) break;
@@ -153,7 +176,7 @@ async function episodes(linkIdValue, signal) {
 export async function readYidongDetail(id, signal) {
   if (!/^\d+$/.test(id)) throw new Error('无效的逸动影片编号。');
   const cached = recall(detailCache, id);
-  const data = cached ?? await call('qryVideoDetail', { videoId: Number(id) }, signal);
+  const data = cached ?? (await call('qryVideoDetail', { videoId: Number(id) }, signal));
   if (!data) throw new Error('逸动没有返回这部影片。');
   if (!cached) remember(detailCache, id, data);
   const share = linkId(data.resUrl);

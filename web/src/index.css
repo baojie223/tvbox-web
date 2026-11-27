@@ -1,0 +1,173 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
+}
+
+:root {
+  color-scheme: dark;
+  --background: #09090b;
+  --foreground: #f4f4f5;
+  --card: #111115;
+  --card-foreground: #f4f4f5;
+  --popover: #141419;
+  --popover-foreground: #f4f4f5;
+  --primary: #f59e0b;
+  --primary-foreground: #140c02;
+  --secondary: #1c1c22;
+  --secondary-foreground: #e4e4e7;
+  --muted: #18181d;
+  --muted-foreground: #9898a6;
+  --accent: #22222a;
+  --accent-foreground: #fafafa;
+  --destructive: #ef4444;
+  --destructive-foreground: #fef2f2;
+  --border: rgba(255, 255, 255, 0.085);
+  --input: rgba(255, 255, 255, 0.12);
+  --ring: #f59e0b;
+  --radius: 0.75rem;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    min-height: 100dvh;
+    overflow-x: clip;
+  }
+
+  /* Custom refined scrollbars for cinema dark theme */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.14);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.26);
+  }
+}
+
+/* Ambient cinema glow behind header */
+.cinema-backdrop {
+  background:
+    radial-gradient(ellipse 80% 50% at 50% -15%, rgba(245, 158, 11, 0.11), transparent 65%),
+    radial-gradient(ellipse 50% 40% at 85% 0%, rgba(234, 88, 12, 0.06), transparent 60%), var(--background);
+}
+
+/* Custom player range sliders */
+.player-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.player-range:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.player-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--primary) 0%,
+    var(--primary) var(--range-progress, 0%),
+    rgba(255, 255, 255, 0.24) var(--range-progress, 0%),
+    rgba(255, 255, 255, 0.24) var(--range-buffered, 0%),
+    rgba(255, 255, 255, 0.14) var(--range-buffered, 0%),
+    rgba(255, 255, 255, 0.14) 100%
+  );
+  transition: height 0.15s ease;
+}
+.player-range:hover:not(:disabled)::-webkit-slider-runnable-track {
+  height: 6px;
+}
+.player-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4.5px;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow:
+    0 0 0 2px rgba(245, 158, 11, 0.6),
+    0 2px 6px rgba(0, 0, 0, 0.6);
+  transition: transform 0.12s ease;
+}
+.player-range:hover:not(:disabled)::-webkit-slider-thumb {
+  margin-top: -3.5px;
+  transform: scale(1.15);
+}
+.player-range::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.18);
+}
+.player-range::-moz-range-progress {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--primary);
+}
+.player-range::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border: 0;
+  border-radius: 9999px;
+  background: #fff;
+  box-shadow:
+    0 0 0 2px rgba(245, 158, 11, 0.6),
+    0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+/* Native fullscreen + web fullscreen layout */
+.watch-screen:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  border-radius: 0;
+  border: 0;
+  background: #000;
+}
+.watch-screen:fullscreen video,
+.watch-stage-webfs .watch-screen video {
+  flex: 1 1 0%;
+  max-height: none;
+  aspect-ratio: auto;
+}
+body:has(.watch-stage-webfs) {
+  overflow: hidden;
+}

@@ -11,7 +11,13 @@ function sessionFile() {
 
 function dpapi(method, bytes, provider) {
   if (!['Quark', 'Baidu'].includes(provider)) throw new Error('无效的网盘类型。');
-  const executable = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const executable = join(
+    process.env.SystemRoot || 'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe',
+  );
   const script = `
     $ErrorActionPreference = 'Stop'
     Add-Type -AssemblyName System.Security
@@ -22,7 +28,9 @@ function dpapi(method, bytes, provider) {
   `;
   return new Promise((resolve, reject) => {
     const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-Command', script], {
-      stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, signal: AbortSignal.timeout(10_000),
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+      signal: AbortSignal.timeout(10_000),
     });
     const chunks = [];
     const failure = () => reject(new Error('Windows 无法处理夸克会话的加密存储。'));
@@ -46,7 +54,14 @@ export async function loadQuarkSession(file = sessionFile(), provider = 'Quark')
     throw error;
   }
   const { id, cookie, version } = JSON.parse((await dpapi('Unprotect', encrypted, provider)).toString('utf8'));
-  if (version !== 1 || typeof id !== 'string' || !id || typeof cookie !== 'string' || !cookie || /[\r\n]/.test(cookie)) {
+  if (
+    version !== 1 ||
+    typeof id !== 'string' ||
+    !id ||
+    typeof cookie !== 'string' ||
+    !cookie ||
+    /[\r\n]/.test(cookie)
+  ) {
     throw new Error('已保存的网盘会话格式无效。');
   }
   return { id, cookie };

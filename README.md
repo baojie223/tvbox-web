@@ -9,8 +9,8 @@
 也可以在项目目录执行：
 
 ```powershell
-npm ci
-npm start
+pnpm install --frozen-lockfile
+pnpm start
 ```
 
 网盘片源默认启用。另开实例时可设置 `$env:TVBOX_PORT = '4387'`。
@@ -34,7 +34,7 @@ tailscale serve status
 
 ```powershell
 $env:TVBOX_PUBLIC_ORIGIN = 'https://电脑名.tailnet名.ts.net'
-npm start
+pnpm start
 ```
 
 在手机或平板浏览器打开同一个 HTTPS 地址。电脑需保持唤醒，且放映室进程与 Tailscale 都需在线。按 tailnet 的访问规则允许信任的设备和用户访问此入口，因为访问者共享服务端的网盘会话。若使用自定义 `TVBOX_PORT`，在 Serve 命令中填写相同的本机端口。
@@ -60,15 +60,15 @@ npm start
 
 播放器通过 Node 直接读取王二小订阅中的以下网盘 4K 站点。
 
-| 站点 | 实现 | 现状 |
-| --- | --- | --- |
-| 花卷┃4K | `huajuan.mjs` | 分类、搜索、详情、夸克线路取流 |
-| 玩偶┃4K | `wogg.mjs` | 同上 |
-| 蜡笔┃4K | `maccms.mjs` | 分类、详情、夸克线路取流 |
-| 闪电┃4K | `maccms.mjs` | 同上 |
-| 逸动┃4K | `yidong.mjs` | 分类、搜索、详情、移动云盘 139 原画直出（签名 HLS） |
-| 剧透┃4K | `jutou.mjs` | 分类、搜索、详情、夸克线路（站点对 IP 限流，只能串行、每次间隔 1.2 秒，频繁刷新会被临时封禁） |
-| 虎斑┃4K、快影┃4K | `maccms.mjs` | 分类与详情可用；这两个站的夸克分享已失效，支持百度分享目录；UC/115 尚未接入 |
+| 站点             | 实现          | 现状                                                                                          |
+| ---------------- | ------------- | --------------------------------------------------------------------------------------------- |
+| 花卷┃4K          | `huajuan.mjs` | 分类、搜索、详情、夸克线路取流                                                                |
+| 玩偶┃4K          | `wogg.mjs`    | 同上                                                                                          |
+| 蜡笔┃4K          | `maccms.mjs`  | 分类、详情、夸克线路取流                                                                      |
+| 闪电┃4K          | `maccms.mjs`  | 同上                                                                                          |
+| 逸动┃4K          | `yidong.mjs`  | 分类、搜索、详情、移动云盘 139 原画直出（签名 HLS）                                           |
+| 剧透┃4K          | `jutou.mjs`   | 分类、搜索、详情、夸克线路（站点对 IP 限流，只能串行、每次间隔 1.2 秒，频繁刷新会被临时封禁） |
+| 虎斑┃4K、快影┃4K | `maccms.mjs`  | 分类与详情可用；这两个站的夸克分享已失效，支持百度分享目录；UC/115 尚未接入                   |
 
 蜡笔、闪电、虎斑、快影共用同一套 macCMS 网盘模板（列表 `/index.php/vod/show/id/{分类}/page/{页}.html`，详情 `/index.php/vod/detail/id/{id}.html`，网盘链接在 `#download-list`），因此由 `maccms.mjs` 的 `macCmsSite()` 统一处理，只在 `sources.mjs` 里配置域名和分类表。集名和文件大小不在 HTML 里，一律来自网盘接口。
 
@@ -80,7 +80,7 @@ npm start
 
 原画超过游客下载限制时，打开「夸克扫码登录」，使用手机夸克 App 扫码确认，再回播放器重试。账户会话通过 Windows 当前用户的 DPAPI 加密，保存在 `%LOCALAPPDATA%\TVBoxWeb\quark-session.dpapi`。服务重启时自动恢复，扫码页的「退出本机登录」会清除保存的会话。原画能否直接取流取决于夸克的文件和账号权限。
 
-花卷 Matroska 原画使用 E-AC-3 等音轨时，播放器通过 FFmpeg 输出 AAC 立体声并直接复用视频码流。Windows x64 在 `npm ci` 时安装本地 FFmpeg，也可以通过 `TVBOX_FFMPEG` 指定可执行文件。HEVC 原画需要浏览器支持 HEVC 播放。
+花卷 Matroska 原画使用 E-AC-3 等音轨时，播放器通过 FFmpeg 输出 AAC 立体声并直接复用视频码流。Windows x64 在 `pnpm install --frozen-lockfile` 时安装本地 FFmpeg，也可以通过 `TVBOX_FFMPEG` 指定可执行文件。HEVC 原画需要浏览器支持 HEVC 播放。
 
 支持 SubRip、ASS 等内嵌文字字幕的 H.264 和 HEVC Matroska 原画会随播放加载字幕。可在播放器的字幕菜单中切换或关闭，有简体中文时默认显示简体中文。ASS 转为 WebVTT 后使用浏览器的字幕样式。
 
@@ -94,15 +94,9 @@ npm start
 
 ## 代码结构
 
-- `server.mjs` 启动服务并处理订阅、搜索和播放 API。
+- `server.mjs` 基于 Hono + Zod 启动服务并处理订阅、搜索和播放 API。
 - `src/sources/` 解析订阅、直播清单和点播片源，提供全局与片源内搜索。
 - `src/cloud/` 处理网盘扫码、会话和分享取流。
 - `src/media/` 负责签发媒体地址、转发 HLS、读取字节范围及 FFmpeg 兼容播放。
-- `src/http/` 负责访问校验、上游 HTTP 请求和 JSON 响应。
-- `public/` 包含片库、播放页和扫码页，`test/` 包含自动测试。运行 `npm test` 执行测试。
-
-## Sites 版
-
-私有 Sites 版沿用片库、搜索和播放页，支持浏览器可直接解码的直播、点播和夸克线路。夸克扫码会话保存在 D1，首次使用时需要在站点重新扫码。百度网盘和音视频转换留在本机版。
-
-运行 `npm run test:sites` 检查 Worker 的订阅、搜索、媒体转发和扫码流程。部署时绑定 D1 `DB`，并通过 Sites Secret 设置至少 32 个字符的 `TVBOX_SECRET`。该密钥用于保护已保存的会话和签发播放地址。
+- `src/http/` 负责访问校验、Zod 参数校验、上游 HTTP 请求和错误定义。
+- `web/` 是 Vite + React + TypeScript + shadcn/ui 前端，`test/` 包含自动测试。运行 `pnpm test` 执行测试，`pnpm lint` 和 `pnpm fmt:check` 检查代码规范。

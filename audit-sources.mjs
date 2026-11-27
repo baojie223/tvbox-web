@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { defaultConfig } from './src/sources/sources.mjs';
 
-const subscriptions = [['王二小', defaultConfig], ['饭太硬', 'http://www.饭太硬.net/tv']];
+const subscriptions = [['默认片源', defaultConfig]];
 
 const base = new URL(`http://127.0.0.1:${process.env.TVBOX_AUDIT_PORT || 4380}/`);
 const filter = new RegExp(process.env.TVBOX_AUDIT_FILTER || '');
@@ -20,7 +20,8 @@ async function json(path, params = {}, init = {}) {
 }
 
 async function probeMedia(path, depth = 0) {
-  if (depth > 4 || !(path.startsWith('/media/') || path.startsWith('/api/baidu/manifest?'))) throw new Error('媒体清单没有可验证的地址。');
+  if (depth > 4 || !(path.startsWith('/media/') || path.startsWith('/api/baidu/manifest?')))
+    throw new Error('媒体清单没有可验证的地址。');
   const response = await fetch(new URL(path, base), { signal: AbortSignal.timeout(12_000) });
   if (!response.ok) throw new Error(`媒体 HTTP ${response.status}`);
   const stream = response.body.getReader();
@@ -39,7 +40,12 @@ async function probeMedia(path, depth = 0) {
       return 'HLS';
     }
     const type = response.headers.get('content-type') ?? '';
-    if (first.length >= 16 && (/^(?:audio|video)\//.test(type) || first[0] === 0x47 || ['ftyp', 'moof', 'styp'].includes(first.subarray(4, 8).toString()))) {
+    if (
+      first.length >= 16 &&
+      (/^(?:audio|video)\//.test(type) ||
+        first[0] === 0x47 ||
+        ['ftyp', 'moof', 'styp'].includes(first.subarray(4, 8).toString()))
+    ) {
       return type.startsWith('audio/') ? '音频' : '媒体字节';
     }
     throw new Error('媒体响应未识别为音视频。');
@@ -55,7 +61,9 @@ async function mediaOptions(lines, params) {
       try {
         const media = episode.id ? await json('/api/play', { ...params, episode: episode.id }) : episode;
         return { episode: episode.name, format: await probeMedia(media.url) };
-      } catch (error) { issue = error.message; }
+      } catch (error) {
+        issue = error.message;
+      }
     }
   }
   throw new Error(issue);
@@ -64,8 +72,9 @@ async function mediaOptions(lines, params) {
 async function checkVod(site, params, row) {
   let catalogIssue;
   const browse = async query => {
-    try { return await json('/api/catalog', { ...params, ...query }); }
-    catch (error) {
+    try {
+      return await json('/api/catalog', { ...params, ...query });
+    } catch (error) {
       catalogIssue ??= error;
       return { items: [], categories: [] };
     }
@@ -80,9 +89,13 @@ async function checkVod(site, params, row) {
     }
   }
   if (!items.length && site.searchable) {
-    const keywords = /体育/.test(site.name) ? ['足球', '篮球'] :
-      /听书/.test(site.name) ? ['三体', '西游'] :
-      /儿歌|教育/.test(site.name) ? ['儿歌', '故事'] : ['西游', '三体', '哪吒'];
+    const keywords = /体育/.test(site.name)
+      ? ['足球', '篮球']
+      : /听书/.test(site.name)
+        ? ['三体', '西游']
+        : /儿歌|教育/.test(site.name)
+          ? ['儿歌', '故事']
+          : ['西游', '三体', '哪吒'];
     for (const search of keywords.slice(0, deep ? keywords.length : 1)) {
       items = (await browse({ search })).items;
       if (items.length) break;
@@ -98,7 +111,9 @@ async function checkVod(site, params, row) {
       row.details = (row.details ?? 0) + 1;
       Object.assign(row, await mediaOptions(detail.lines, params), { sample: item.title });
       return;
-    } catch (error) { issue = error.message; }
+    } catch (error) {
+      issue = error.message;
+    }
   }
   throw new Error(issue);
 }
@@ -107,7 +122,9 @@ async function checkLive(params, row) {
   const channels = await json('/api/channels', params);
   row.items = channels.length;
   let issue = '直播清单没有频道。';
-  const samples = channels.filter(item => !/更新时间|测试|广告/.test(item.name) && !/\d{4}-\d{2}-\d{2}/.test(item.name));
+  const samples = channels.filter(
+    item => !/更新时间|测试|广告/.test(item.name) && !/\d{4}-\d{2}-\d{2}/.test(item.name),
+  );
   const groups = new Map();
   for (const channel of samples) if (!groups.has(channel.group)) groups.set(channel.group, channel);
   const candidates = deep ? [...new Set([...groups.values(), ...samples])].slice(0, 10) : samples.slice(0, 4);
@@ -117,7 +134,9 @@ async function checkLive(params, row) {
       const detail = await json('/api/live', { ...params, id: channel.id });
       Object.assign(row, await mediaOptions(detail.lines, params), { sample: channel.name });
       return;
-    } catch (error) { issue = error.message; }
+    } catch (error) {
+      issue = error.message;
+    }
   }
   throw new Error(issue);
 }
@@ -126,10 +145,19 @@ const queue = [];
 const report = [];
 for (const [subscription, url] of subscriptions) {
   if (subscriptionFilter && subscription !== subscriptionFilter) continue;
-  const config = await json('/api/config', {}, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }),
-  });
-  for (const [type, entries] of [['点播', config.sites], ['直播', config.lives]]) {
+  const config = await json(
+    '/api/config',
+    {},
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    },
+  );
+  for (const [type, entries] of [
+    ['点播', config.sites],
+    ['直播', config.lives],
+  ]) {
     for (const item of entries) {
       if (filter.test(item.name)) queue.push({ subscription, type, item, config: config.id });
     }
@@ -143,25 +171,28 @@ const total = queue.length;
 const requestedWorkers = Math.max(1, Math.min(6, Number(process.env.TVBOX_AUDIT_WORKERS) || 4));
 let next = 0;
 let done = 0;
-await Promise.all(Array.from({ length: requestedWorkers }, async () => {
-  while (next < total) {
-    const { subscription, type, item, config } = queue[next++];
-    const row = { subscription, type, name: item.name };
-    const params = { config, source: item.id };
-    try {
-      if (type === '点播') await checkVod(item, params, row);
-      else await checkLive(params, row);
-      row.status = '样本取流成功';
-    } catch (error) {
-      row.status = row.items ? '可浏览' : '无样本';
-      row.issue = error.message;
+await Promise.all(
+  Array.from({ length: requestedWorkers }, async () => {
+    while (next < total) {
+      const { subscription, type, item, config } = queue[next++];
+      const row = { subscription, type, name: item.name };
+      const params = { config, source: item.id };
+      try {
+        if (type === '点播') await checkVod(item, params, row);
+        else await checkLive(params, row);
+        row.status = '样本取流成功';
+      } catch (error) {
+        row.status = row.items ? '可浏览' : '无样本';
+        row.issue = error.message;
+      }
+      report.push(row);
+      console.log(`${++done}/${total} ${subscription} ${item.name} ${row.status}${row.issue ? ` · ${row.issue}` : ''}`);
+      if (reportPath && done % 5 === 0) writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
     }
-    report.push(row);
-    console.log(`${++done}/${total} ${subscription} ${item.name} ${row.status}${row.issue ? ` · ${row.issue}` : ''}`);
-    if (reportPath && done % 5 === 0) writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
-  }
-}));
+  }),
+);
 
 report.sort((a, b) => a.subscription.localeCompare(b.subscription) || a.name.localeCompare(b.name));
 if (reportPath) writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');
-for (const [status, rows] of Object.entries(Object.groupBy(report, row => row.status))) console.log(`${status} ${rows.length}`);
+for (const [status, rows] of Object.entries(Object.groupBy(report, row => row.status)))
+  console.log(`${status} ${rows.length}`);

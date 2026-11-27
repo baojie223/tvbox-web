@@ -4,7 +4,8 @@ import { httpUrl, isPublicUrl, readRemote } from '../http/upstream.mjs';
 
 const origin = 'https://www.wogg.net';
 const headers = {
-  'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
+  'user-agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
   referer: `${origin}/`,
 };
 const numericId = /^\d{1,12}$/;
@@ -26,7 +27,9 @@ function poster(image) {
   try {
     const url = httpUrl(value, origin);
     return isPublicUrl(url) ? url.href : '';
-  } catch { return ''; }
+  } catch {
+    return '';
+  }
 }
 
 export async function readWoggCatalog({ category, page, search }, signal) {
@@ -42,7 +45,8 @@ export async function readWoggCatalog({ category, page, search }, signal) {
     category = categories.keys().next().value;
   }
   if (!search && !numericId.test(category ?? '')) throw new Error('玩偶没有返回有效分类。');
-  const prefix = search ? `/vodsearch/${encodeURIComponent(search).replaceAll('-', '%2D')}----------`
+  const prefix = search
+    ? `/vodsearch/${encodeURIComponent(search).replaceAll('-', '%2D')}----------`
     : `/vodshow/${category}--time------`;
   const path = `${prefix}${page}---.html`;
   const $ = await html(path, signal);
@@ -52,16 +56,25 @@ export async function readWoggCatalog({ category, page, search }, signal) {
     const link = card.find(search ? 'a.video-serial' : '.video-name a').first();
     const id = detailPath.exec(link.attr('href') ?? '')?.[1];
     const title = (link.attr('title') || link.text()).trim();
-    if (id && title) items.set(id, {
-      id, title, image: poster(card.find('.module-item-pic img').first()),
-      subtitle: card.find(search ? '.video-tag-icon' : '.module-item-text').first().text().trim(),
-    });
+    if (id && title)
+      items.set(id, {
+        id,
+        title,
+        image: poster(card.find('.module-item-pic img').first()),
+        subtitle: card
+          .find(search ? '.video-tag-icon' : '.module-item-text')
+          .first()
+          .text()
+          .trim(),
+      });
   }
   const nextPath = `${prefix}${page + 1}---.html`;
-  const more = $('a[href]').toArray().some(element => {
-    const href = $(element).attr('href');
-    return href === nextPath || href === `/index.php${nextPath}`;
-  });
+  const more = $('a[href]')
+    .toArray()
+    .some(element => {
+      const href = $(element).attr('href');
+      return href === nextPath || href === `/index.php${nextPath}`;
+    });
   return { categories: [...categories.values()], items: [...items.values()], more };
 }
 

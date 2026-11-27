@@ -20,7 +20,8 @@ function readBlock(key, url, options, start, end, total) {
   const entry = { expires: Date.now() + 90_000 };
   entry.pending = (async () => {
     const { response } = await upstream(url, {
-      ...options, signal: AbortSignal.timeout(18_000),
+      ...options,
+      signal: AbortSignal.timeout(18_000),
       headers: { ...options.headers, range: `bytes=${start}-${end}` },
     });
     try {
@@ -54,26 +55,29 @@ export async function sendMobileInput(token, url, options, layout, req, res) {
 
   const first = Math.floor(range.start / blockSize) * blockSize;
   const sourceKey = createHash('sha256').update(token).digest('hex');
-  const read = start => readBlock(sourceKey + ':' + start, url, options, start, Math.min(start + blockSize, total) - 1, total);
+  const read = start =>
+    readBlock(sourceKey + ':' + start, url, options, start, Math.min(start + blockSize, total) - 1, total);
   // Wait for the first block before committing the response so upstream errors retain their status.
   const initial = await read(first);
   options.signal.throwIfAborted();
   res.writeHead(status, headers);
-  const source = Readable.from((async function* () {
-    const pending = new Map([[first, Promise.resolve(initial)]]);
-    let next = first + blockSize;
-    for (let start = first; start <= range.end; start += blockSize) {
-      options.signal.throwIfAborted();
-      while (next <= range.end && next <= start + 2 * blockSize) {
-        const block = read(next);
-        block.catch(() => {});
-        pending.set(next, block);
-        next += blockSize;
+  const source = Readable.from(
+    (async function* () {
+      const pending = new Map([[first, Promise.resolve(initial)]]);
+      let next = first + blockSize;
+      for (let start = first; start <= range.end; start += blockSize) {
+        options.signal.throwIfAborted();
+        while (next <= range.end && next <= start + 2 * blockSize) {
+          const block = read(next);
+          block.catch(() => {});
+          pending.set(next, block);
+          next += blockSize;
+        }
+        const bytes = await pending.get(start);
+        pending.delete(start);
+        yield bytes.subarray(Math.max(0, range.start - start), Math.min(bytes.length, range.end - start + 1));
       }
-      const bytes = await pending.get(start);
-      pending.delete(start);
-      yield bytes.subarray(Math.max(0, range.start - start), Math.min(bytes.length, range.end - start + 1));
-    }
-  })());
+    })(),
+  );
   await pipeline(source, res, { signal: options.signal });
 }

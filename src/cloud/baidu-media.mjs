@@ -13,15 +13,34 @@ const files = new Map();
 const fileIds = new Map();
 const manifests = new Map();
 const manifestLifetime = 20 * 60_000;
-const webCookies = new Set(['BAIDUID', 'BAIDUID_BFESS', 'BDUSS', 'BDUSS_BFESS', 'STOKEN', 'STOKEN_BFESS', 'PTOKEN', 'PTOKEN_BFESS', 'BDCLND', 'PANWEB', 'PANPSC', 'SCRC', 'csrfToken']);
+const webCookies = new Set([
+  'BAIDUID',
+  'BAIDUID_BFESS',
+  'BDUSS',
+  'BDUSS_BFESS',
+  'STOKEN',
+  'STOKEN_BFESS',
+  'PTOKEN',
+  'PTOKEN_BFESS',
+  'BDCLND',
+  'PANWEB',
+  'PANPSC',
+  'SCRC',
+  'csrfToken',
+]);
 const web = { app_id: '250528', channel: 'chunlei', web: '1', clienttype: '0' };
 
 export function baiduMediaUrl(value) {
   try {
     const url = httpUrl(value);
-    return url.protocol === 'https:' && !url.port && ['baidu.com', 'baidupcs.com'].some(domain =>
-      url.hostname === domain || url.hostname.endsWith('.' + domain));
-  } catch { return false; }
+    return (
+      url.protocol === 'https:' &&
+      !url.port &&
+      ['baidu.com', 'baidupcs.com'].some(domain => url.hostname === domain || url.hostname.endsWith('.' + domain))
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function baiduShareAddress(value) {
@@ -29,9 +48,17 @@ export function baiduShareAddress(value) {
     const url = httpUrl(value);
     const short = /^\/s\/([^/]+)\/?$/.exec(url.pathname)?.[1];
     const password = url.searchParams.get('pwd') ?? '';
-    if (url.hostname !== 'pan.baidu.com' || url.port || !shortPattern.test(short ?? '') || !/^[A-Za-z0-9]{0,16}$/.test(password)) return null;
+    if (
+      url.hostname !== 'pan.baidu.com' ||
+      url.port ||
+      !shortPattern.test(short ?? '') ||
+      !/^[A-Za-z0-9]{0,16}$/.test(password)
+    )
+      return null;
     return { short, password };
-  } catch { return null; }
+  } catch {
+    return null;
+  }
 }
 
 async function call(path, query, { body, cookie, referer, signal, agent = baiduAgent } = {}) {
@@ -43,8 +70,11 @@ async function call(path, query, { body, cookie, referer, signal, agent = baiduA
   if (body) headers['content-type'] = 'application/x-www-form-urlencoded';
   const timeout = AbortSignal.timeout(12000);
   const response = await fetch(url, {
-    method: body ? 'POST' : 'GET', headers, body: body ? new URLSearchParams(body) : undefined,
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout, redirect: 'manual',
+    method: body ? 'POST' : 'GET',
+    headers,
+    body: body ? new URLSearchParams(body) : undefined,
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    redirect: 'manual',
   });
   return { response, url };
 }
@@ -67,11 +97,23 @@ function checked(data, operation) {
 }
 
 function fileRecord(entry) {
-  if (typeof entry.path !== 'string' || !entry.path.startsWith('/') || entry.path.length > 4096 ||
-      typeof entry.server_filename !== 'string') return null;
+  if (
+    typeof entry.path !== 'string' ||
+    !entry.path.startsWith('/') ||
+    entry.path.length > 4096 ||
+    typeof entry.server_filename !== 'string'
+  )
+    return null;
   const fid = String(entry.fs_id);
   if (!/^\d{1,19}$/.test(fid) || (typeof entry.fs_id === 'number' && !Number.isSafeInteger(entry.fs_id))) return null;
-  return { path: entry.path, name: entry.server_filename, fid, dir: Number(entry.isdir) === 1 };
+  const size = Number(entry.size);
+  return {
+    path: entry.path,
+    name: entry.server_filename,
+    fid,
+    dir: Number(entry.isdir) === 1,
+    ...(Number.isFinite(size) && size > 0 ? { size } : {}),
+  };
 }
 
 async function walk(share, signal) {
@@ -87,14 +129,24 @@ async function walk(share, signal) {
     const seenPages = new Set();
     for (let page = 1; ; page++) {
       if (++requests > 150) throw new Error('百度分享目录过大，无法在一次请求内读取。');
-      const { response } = await call('/share/wxlist', query, { signal, agent: 'netdisk',
+      const { response } = await call('/share/wxlist', query, {
+        signal,
+        agent: 'netdisk',
         cookie: [viewer?.cookie, 'ndut_fmt='].filter(Boolean).join('; '),
-        body: { shorturl: share.short, pwd: share.password, root: dir ? '0' : '1', ...(dir ? { dir } : {}), num: '100', page },
+        body: {
+          shorturl: share.short,
+          pwd: share.password,
+          root: dir ? '0' : '1',
+          ...(dir ? { dir } : {}),
+          num: '100',
+          page,
+        },
       });
       const data = checked(await json(response), '读取目录');
       if (!Array.isArray(data?.list)) throw new Error('百度网盘未返回分享文件列表。');
       if (!meta) {
-        const uk = String(data.uk), shareId = String(data.shareid);
+        const uk = String(data.uk),
+          shareId = String(data.shareid);
         if (!/^\d{1,16}$/.test(uk) || !/^\d{1,16}$/.test(shareId)) throw new Error('百度没有返回可用的分享标识。');
         meta = { uk, shareId, seckey: typeof data.seckey === 'string' ? data.seckey : '' };
       }
@@ -137,11 +189,13 @@ async function listing(share, signal) {
   const hit = cache.get(key);
   if (hit && hit.until > Date.now()) return hit.value;
   if (!pending.has(key)) {
-    const active = walk(share, AbortSignal.timeout(35000)).then(value => {
-      if (cache.size >= 48) cache.delete(cache.keys().next().value);
-      cache.set(key, { value, until: Date.now() + 180000 });
-      return value;
-    }).finally(() => pending.delete(key));
+    const active = walk(share, AbortSignal.timeout(35000))
+      .then(value => {
+        if (cache.size >= 48) cache.delete(cache.keys().next().value);
+        cache.set(key, { value, until: Date.now() + 180000 });
+        return value;
+      })
+      .finally(() => pending.delete(key));
     pending.set(key, active);
   }
   const value = await pending.get(key);
@@ -153,9 +207,10 @@ export async function baiduShareEpisodes(value, signal) {
   const share = baiduShareAddress(value);
   if (!share) throw new Error('无法识别百度分享链接。');
   const { entries } = await listing(share, signal);
-  return entries.filter(entry => video.test(entry.name))
+  return entries
+    .filter(entry => video.test(entry.name))
     .sort((a, b) => a.path.localeCompare(b.path, 'zh-CN', { numeric: true }))
-    .map(entry => ({ name: entry.name, id: register(share, entry) }));
+    .map(entry => ({ name: entry.name, id: register(share, entry), ...(entry.size ? { size: entry.size } : {}) }));
 }
 
 function cookieHeader(jar) {
@@ -172,8 +227,11 @@ async function webRequest(path, params, context, body) {
     const headers = { 'user-agent': baiduAgent, referer, cookie: cookieHeader(jar) };
     if (body) headers['content-type'] = 'application/x-www-form-urlencoded';
     const response = await fetch(url, {
-      headers, method: body ? 'POST' : 'GET', body: body ? new URLSearchParams(body) : undefined,
-      signal: requestSignal, redirect: 'manual',
+      headers,
+      method: body ? 'POST' : 'GET',
+      body: body ? new URLSearchParams(body) : undefined,
+      signal: requestSignal,
+      redirect: 'manual',
     });
     for (const value of response.headers.getSetCookie()) {
       const pair = /^([A-Za-z_]+)=([\x21-\x3a\x3c-\x7e]{0,4096})(?:;|$)/.exec(value);
@@ -189,18 +247,25 @@ async function webRequest(path, params, context, body) {
     }
     await response.body?.cancel();
     const passport = next.origin === 'https://passport.baidu.com' && next.pathname === '/v3/login/api/auth/';
-    if ((next.origin !== origin && !passport) || next.username || next.password) throw new BaiduLoginError('百度要求重新验证登录，请在扫码页重新登录。');
+    if ((next.origin !== origin && !passport) || next.username || next.password)
+      throw new BaiduLoginError('百度要求重新验证登录，请在扫码页重新登录。');
     url = next;
   }
   throw new BaiduLoginError('百度网盘登录授权未完成，请重新扫码。');
 }
 
 async function pageData(share, file, context) {
-  const { response } = await webRequest('/s/' + share.short, file ? { fid: file.fid, ...(share.password ? { pwd: share.password } : {}) } : {}, context);
+  const { response } = await webRequest(
+    '/s/' + share.short,
+    file ? { fid: file.fid, ...(share.password ? { pwd: share.password } : {}) } : {},
+    context,
+  );
   if (!response.ok) throw new Error('百度分享页返回 HTTP ' + response.status + '。');
   const page = await response.text();
   let locals;
-  try { locals = JSON.parse(/locals\.mset\((\{[^\r\n]+\})\);/.exec(page)?.[1] ?? '{}'); } catch {}
+  try {
+    locals = JSON.parse(/locals\.mset\((\{[^\r\n]+\})\);/.exec(page)?.[1] ?? '{}');
+  } catch {}
   const encoded = /decodeURIComponent\('([^']{0,4096}window\.jsToken[^']{1,4096})'\)/.exec(page)?.[1];
   let jsToken;
   try {
@@ -213,21 +278,27 @@ async function authorize(share, file, signal) {
   const account = baiduAccount();
   if (!account) throw new BaiduLoginError('请先扫码登录百度网盘。');
   const { meta, referer, entries } = await listing(share, signal);
-  const jar = new Map(account.cookie.split('; ').map(pair => {
-    const index = pair.indexOf('=');
-    return [pair.slice(0, index), pair.slice(index + 1)];
-  }));
+  const jar = new Map(
+    account.cookie.split('; ').map(pair => {
+      const index = pair.indexOf('=');
+      return [pair.slice(0, index), pair.slice(index + 1)];
+    }),
+  );
   jar.delete('BDCLND');
   const context = { account, meta, referer, entries, jar, signal, short: share.short };
 
   // The share page completes Passport's exchange for the Netdisk web session.
   const initial = await pageData(share, null, context);
   if (share.password) {
-    const { response } = await webRequest('/share/verify', { ...web, surl: share.short.slice(1) }, context,
-      { pwd: share.password, vcode: '', vcode_str: '' });
+    const { response } = await webRequest('/share/verify', { ...web, surl: share.short.slice(1) }, context, {
+      pwd: share.password,
+      vcode: '',
+      vcode_str: '',
+    });
     const result = await json(response);
     checked(result, '验证提取码');
-    if (!jar.has('BDCLND') && typeof result.randsk === 'string' && result.randsk) jar.set('BDCLND', encodeURIComponent(result.randsk));
+    if (!jar.has('BDCLND') && typeof result.randsk === 'string' && result.randsk)
+      jar.set('BDCLND', encodeURIComponent(result.randsk));
   }
   const { locals, jsToken } = await pageData(share, file, context);
   const bdstoken = locals?.bdstoken || initial.locals?.bdstoken;
@@ -239,33 +310,72 @@ async function authorize(share, file, signal) {
 
 async function grant(context) {
   const { short, bdstoken, jsToken } = context;
-  const { response } = await webRequest('/share/tplconfig', { ...web, surl: short, fields: 'sign,timestamp', bdstoken, jsToken: jsToken ?? '' }, context);
+  const { response } = await webRequest(
+    '/share/tplconfig',
+    { ...web, surl: short, fields: 'sign,timestamp', bdstoken, jsToken: jsToken ?? '' },
+    context,
+  );
   const tpl = checked(await json(response), '读取播放权限');
-  if (typeof tpl?.sign !== 'string' || !/^\d+$/.test(String(tpl.timestamp))) throw new Error('百度没有返回可用的播放授权。');
+  if (typeof tpl?.sign !== 'string' || !/^\d+$/.test(String(tpl.timestamp)))
+    throw new Error('百度没有返回可用的播放授权。');
   return tpl;
 }
 
 async function original(file, context, tpl) {
   const { meta, jar, referer, account, bdstoken, jsToken } = context;
-  const { response } = await webRequest('/api/sharedownload', {
-    ...web, sign: tpl.sign, timestamp: tpl.timestamp, bdstoken, jsToken: jsToken ?? '',
-  }, context, { encrypt: '0', extra: JSON.stringify({ sekey: meta.seckey }), fid_list: '[' + file.fid + ']',
-    primaryid: meta.shareId, product: 'share', type: 'nolimit', uk: meta.uk });
+  const { response } = await webRequest(
+    '/api/sharedownload',
+    {
+      ...web,
+      sign: tpl.sign,
+      timestamp: tpl.timestamp,
+      bdstoken,
+      jsToken: jsToken ?? '',
+    },
+    context,
+    {
+      encrypt: '0',
+      extra: JSON.stringify({ sekey: meta.seckey }),
+      fid_list: '[' + file.fid + ']',
+      primaryid: meta.shareId,
+      product: 'share',
+      type: 'nolimit',
+      uk: meta.uk,
+    },
+  );
   const result = await json(response);
   checked(result, '获取原文件');
   const entry = Array.isArray(result.list?.[0]) ? result.list[0][0] : result.list?.[0];
   const link = typeof entry === 'string' ? entry : entry?.dlink;
   if (!baiduMediaUrl(link)) throw new Error('百度没有提供可播放的原文件地址。');
-  return { url: link, headers: { 'user-agent': baiduAgent, referer }, privateCookie: new URL(link).origin === origin ? cookieHeader(jar) : undefined, baiduSession: account.id, hls: false };
+  return {
+    url: link,
+    headers: { 'user-agent': baiduAgent, referer },
+    privateCookie: new URL(link).origin === origin ? cookieHeader(jar) : undefined,
+    baiduSession: account.id,
+    hls: false,
+  };
 }
 
 async function preview(file, context, tpl) {
   const { meta, referer, account, bdstoken, jsToken, vip } = context;
   if (!jsToken) throw new Error('百度分享页没有提供预览授权。');
-  const { response, url } = await webRequest('/share/streaming', {
-    ...web, uk: meta.uk, shareid: meta.shareId, fid: file.fid, sign: tpl.sign, timestamp: tpl.timestamp,
-    type: 'M3U8_AUTO_480', vip, bdstoken, jsToken,
-  }, context);
+  const { response, url } = await webRequest(
+    '/share/streaming',
+    {
+      ...web,
+      uk: meta.uk,
+      shareid: meta.shareId,
+      fid: file.fid,
+      sign: tpl.sign,
+      timestamp: tpl.timestamp,
+      type: 'M3U8_AUTO_480',
+      vip,
+      bdstoken,
+      jsToken,
+    },
+    context,
+  );
   const headers = { 'user-agent': baiduAgent, referer };
   if (response.status >= 300 && response.status < 400) {
     const target = new URL(response.headers.get('location') || url, url);
@@ -279,7 +389,9 @@ async function preview(file, context, tpl) {
   const text = await response.text();
   if (!text.trimStart().startsWith('#EXTM3U')) {
     let code;
-    try { code = Number(JSON.parse(text).errno); } catch {}
+    try {
+      code = Number(JSON.parse(text).errno);
+    } catch {}
     if (code === -6) throw new BaiduLoginError('百度网盘登录已失效，请重新扫码。');
     throw new Error('百度没有提供可用的预览流' + (Number.isFinite(code) ? '（' + code + '）' : '') + '。');
   }
@@ -306,25 +418,39 @@ export async function readBaiduEpisode(id, signal, quality = 'auto') {
   let media;
   let previewError;
   if (quality !== 'original') {
-    try { media = await preview(file, context, tpl); } catch (error) {
+    try {
+      media = await preview(file, context, tpl);
+    } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof BaiduLoginError) throw error;
       previewError = error;
     }
   }
   if (!media) {
-    try { media = await original(file, context, tpl); }
-    catch (error) {
-      if (previewError && !(error instanceof BaiduLoginError)) throw new Error(previewError.message + ' ' + error.message);
+    try {
+      media = await original(file, context, tpl);
+    } catch (error) {
+      if (previewError && !(error instanceof BaiduLoginError))
+        throw new Error(previewError.message + ' ' + error.message);
       throw error;
     }
-    if (/\.mkv$/i.test(file.name)) media.layout = await inspectMediaLayout(media.url,
-      media.privateCookie ? { ...media.headers, cookie: media.privateCookie } : media.headers, signal, { allowRedirect: baiduMediaUrl });
+    if (/\.mkv$/i.test(file.name))
+      media.layout = await inspectMediaLayout(
+        media.url,
+        media.privateCookie ? { ...media.headers, cookie: media.privateCookie } : media.headers,
+        signal,
+        { allowRedirect: baiduMediaUrl },
+      );
   }
   const base = file.path.replace(/\.[^.]+$/, '');
-  media.externalSubtitles = context.entries.filter(entry => textSubtitle.test(entry.name) &&
-    (entry.path.replace(/\.[^.]+$/, '') === base || entry.path.startsWith(base + '.')))
-    .slice(0, 8).map(entry => ({ id: register(share, entry), name: entry.name }));
+  media.externalSubtitles = context.entries
+    .filter(
+      entry =>
+        textSubtitle.test(entry.name) &&
+        (entry.path.replace(/\.[^.]+$/, '') === base || entry.path.startsWith(base + '.')),
+    )
+    .slice(0, 8)
+    .map(entry => ({ id: register(share, entry), name: entry.name }));
   return media;
 }
 
@@ -334,7 +460,8 @@ export async function readBaiduSubtitle(id, signal) {
   const context = await authorize(record.share, record.file, signal);
   const media = await original(record.file, context, await grant(context));
   const { response } = await upstream(media.url, {
-    headers: media.privateCookie ? { ...media.headers, cookie: media.privateCookie } : media.headers, signal,
+    headers: media.privateCookie ? { ...media.headers, cookie: media.privateCookie } : media.headers,
+    signal,
     allowRedirect: baiduMediaUrl,
   });
   if (response.statusCode !== 200) {

@@ -10,8 +10,12 @@ export function rewritePlaylist(text, base, wrap) {
       return '/media/unavailable';
     }
   }
-  return text.split(/\r?\n/).map(line => {
-    if (line.startsWith('#')) return line.replace(/([:,]URI=")([^"]+)(")/g, (_, before, value, after) => before + rewrite(value) + after);
-    return line.trim() ? rewrite(line.trim()) : line;
-  }).join('\n');
+  return text
+    .split(/\r?\n/)
+    .map(line => {
+      if (line.startsWith('#'))
+        return line.replace(/([:,]URI=")([^"]+)(")/g, (_, before, value, after) => before + rewrite(value) + after);
+      return line.trim() ? rewrite(line.trim()) : line;
+    })
+    .join('\n');
 }

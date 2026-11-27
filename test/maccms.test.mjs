@@ -34,12 +34,14 @@ const detailPage = `<html><body>
 
 test('解析列表页并按影片编号去重', () => {
   const page = parseCatalogue(listPage, 'http://www.mmpanpan.site/index.php/vod/show/id/1/page/1.html');
-  assert.deepEqual(page.items, [{
-    id: '21215',
-    title: '圣咒：罪上之罪',
-    image: 'https://fffgood.com/upload/vod/1.jpg',
-    subtitle: 'HD中字',
-  }]);
+  assert.deepEqual(page.items, [
+    {
+      id: '21215',
+      title: '圣咒：罪上之罪',
+      image: 'https://fffgood.com/upload/vod/1.jpg',
+      subtitle: 'HD中字',
+    },
+  ]);
   assert.equal(page.current, 1);
   assert.equal(page.last, 3);
 });
@@ -60,6 +62,9 @@ test('解析详情页的分类、简介与网盘链接', () => {
   assert.equal(detail.title, '圣咒：罪上之罪');
   assert.equal(detail.subtitle, 'HD中字');
   assert.equal(detail.synopsis, '完整简介');
-  assert.deepEqual(detail.shares.map(share => share.kind.name), ['夸克', '115']);
+  assert.deepEqual(
+    detail.shares.map(share => share.kind.name),
+    ['夸克', '115'],
+  );
   assert.equal(detail.shares[0].url, 'https://pan.quark.cn/s/e06c3d41645a?pwd=5xtg');
 });

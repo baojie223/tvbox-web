@@ -32,7 +32,10 @@ const detailPage = `<html><body>
 
 test('解析剧透列表页，并把分类前缀带进影片编号', () => {
   const page = parseList(listPage, 'http://1.star2.cn/ju/');
-  assert.deepEqual(page.items.map(item => item.id), ['ju/11852', 'mv/595']);
+  assert.deepEqual(
+    page.items.map(item => item.id),
+    ['ju/11852', 'mv/595'],
+  );
   assert.equal(page.items[0].title, '【国剧】尚公主.超前全集');
   assert.equal(page.items[0].subtitle, '2026-10-23');
   assert.equal(page.current, 1);
@@ -42,9 +45,12 @@ test('解析剧透列表页，并把分类前缀带进影片编号', () => {
 test('解析剧透详情页的网盘按钮', () => {
   const detail = parseDetail(detailPage);
   assert.equal(detail.title, '【国剧】尚公主.超前全集');
-  assert.deepEqual(detail.shares.map(share => [share.kind.name, share.label]), [
-    ['夸克', '夸克网盘'],
-    ['百度', '百度网盘'],
-  ]);
+  assert.deepEqual(
+    detail.shares.map(share => [share.kind.name, share.label]),
+    [
+      ['夸克', '夸克网盘'],
+      ['百度', '百度网盘'],
+    ],
+  );
   assert.equal(detail.shares[0].url, 'https://pan.quark.cn/s/44249aacab50');
 });

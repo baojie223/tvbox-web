@@ -27,9 +27,9 @@ test('Quark scan confirms once and keeps account credentials server-side', async
     }
     if (url.pathname.endsWith('getServiceTicketByQrcodeToken')) {
       assert.equal(url.searchParams.get('token'), 'qr-fixture');
-      return Response.json(approved
-        ? { status: 2000000, data: { members: { service_ticket: 'ticket-fixture' } } }
-        : { status: 50004001 });
+      return Response.json(
+        approved ? { status: 2000000, data: { members: { service_ticket: 'ticket-fixture' } } } : { status: 50004001 },
+      );
     }
     if (url.pathname === '/desktop/account/login') {
       exchanges++;

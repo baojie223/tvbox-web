@@ -19,29 +19,38 @@ export async function upstream(value, { headers = {}, signal, allowRedirect } = 
   const url = httpUrl(value);
   if (!isPublicUrl(url)) throw new Error('该线路需要本机或内网服务。');
   const transport = url.protocol === 'https:' ? https : http;
-  const connect = () => new Promise((resolve, reject) => {
-    const request = transport.get(url, {
-      headers: { 'user-agent': 'TVBox-Web/1.0', ...headers },
-      lookup: publicLookup,
-      signal,
-    }, resolve);
-    request.setTimeout(15_000, () => request.destroy(new Error('片源响应超时。')));
-    request.on('error', reject);
-  });
+  const connect = () =>
+    new Promise((resolve, reject) => {
+      const request = transport.get(
+        url,
+        {
+          headers: { 'user-agent': 'TVBox-Web/1.0', ...headers },
+          lookup: publicLookup,
+          signal,
+        },
+        resolve,
+      );
+      request.setTimeout(15_000, () => request.destroy(new Error('片源响应超时。')));
+      request.on('error', reject);
+    });
   let response;
-  try { response = await connect(); }
-  catch (error) {
+  try {
+    response = await connect();
+  } catch (error) {
     if (signal?.aborted || !['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN'].includes(error.code)) throw error;
     response = await connect();
   }
   if ([301, 302, 303, 307, 308].includes(response.statusCode) && response.headers.location) {
     response.destroy();
-    if (redirects >= 5) throw new Error('片源跳转次数过多。');
+    if (redirects >= 8) throw new Error('片源跳转次数过多。');
     const next = httpUrl(response.headers.location, url);
     if (allowRedirect && !allowRedirect(next)) throw new Error('媒体服务返回了不受支持的跳转地址。');
-    const nextHeaders = next.origin === url.origin
-      ? headers
-      : Object.fromEntries(Object.entries(headers).filter(([key]) => !['cookie', 'authorization'].includes(key.toLowerCase())));
+    const nextHeaders =
+      next.origin === url.origin
+        ? headers
+        : Object.fromEntries(
+            Object.entries(headers).filter(([key]) => !['cookie', 'authorization'].includes(key.toLowerCase())),
+          );
     return upstream(next, { headers: nextHeaders, signal, allowRedirect }, redirects + 1);
   }
   return { response, url };

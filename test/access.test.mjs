@@ -16,7 +16,10 @@ test('loopback access rejects foreign hosts, origins and non-JSON writes', () =>
   const local = (headers, method) => request(loopback, loopback, 'localhost:4380', headers, method);
   assert.equal(access.listenHost, loopback);
   assert.equal(access.origin(local(), port), origin);
-  assert.equal(access.origin(local({ origin, 'content-type': 'application/json; charset=utf-8' }, 'POST'), port), origin);
+  assert.equal(
+    access.origin(local({ origin, 'content-type': 'application/json; charset=utf-8' }, 'POST'), port),
+    origin,
+  );
   assert.equal(access.origin(local({ origin }, 'POST'), port), undefined);
   assert.equal(access.origin(local({ origin: 'https://foreign.test' }), port), undefined);
   assert.equal(access.origin(local({ 'sec-fetch-site': 'cross-site' }), port), undefined);
@@ -46,7 +49,8 @@ test('Tailscale Serve accepts only the configured HTTPS origin via loopback', ()
   assert.throws(() => networkAccess(undefined, loopback, `http://${host}`), /TVBOX_PUBLIC_ORIGIN/);
 });
 
-const lan = Object.values(networkInterfaces()).flat()
+const lan = Object.values(networkInterfaces())
+  .flat()
   .find(entry => entry.family === 'IPv4' && !entry.internal && entry.cidr);
 
 test('default access accepts same-subnet clients on the detected LAN interface', () => {
