@@ -27,28 +27,6 @@ test('loopback access rejects foreign hosts, origins and non-JSON writes', () =>
   assert.throws(() => networkAccess(loopback, loopback), /TVBOX_LAN_IP/);
 });
 
-test('Tailscale Serve accepts only the configured HTTPS origin via loopback', () => {
-  const host = 'player.example.ts.net';
-  const origin = `https://${host}`;
-  const access = networkAccess('off', loopback, `${origin}/`);
-  const forwarded = { 'x-forwarded-proto': 'https' };
-  const proxy = (headers, method) => request(loopback, loopback, host, { ...forwarded, ...headers }, method);
-  assert.equal(access.listenHost, loopback);
-  assert.equal(access.publicOrigin, origin);
-  assert.equal(access.origin(proxy(), port), origin);
-  assert.equal(access.origin(proxy({ origin, 'content-type': 'application/json' }, 'POST'), port), origin);
-  assert.equal(access.origin(proxy({ origin }, 'POST'), port), undefined);
-  assert.equal(access.origin(proxy({ origin: 'http://' + host }), port), undefined);
-  assert.equal(access.origin(proxy({ 'sec-fetch-site': 'cross-site' }), port), undefined);
-  assert.equal(access.origin(proxy({ host: 'other.example.ts.net' }), port), undefined);
-  assert.equal(access.origin(proxy({ 'x-forwarded-proto': 'http' }), port), undefined);
-  assert.equal(access.origin(proxy({ 'tailscale-funnel-request': '?1' }), port), undefined);
-  assert.equal(access.origin(request(loopback, '100.64.0.2', host, forwarded), port), undefined);
-  assert.equal(access.origin(request(loopback, loopback, 'localhost:4380'), port), 'http://localhost:4380');
-  assert.throws(() => networkAccess(undefined, loopback, `${origin}/app`), /TVBOX_PUBLIC_ORIGIN/);
-  assert.throws(() => networkAccess(undefined, loopback, `http://${host}`), /TVBOX_PUBLIC_ORIGIN/);
-});
-
 const lan = Object.values(networkInterfaces())
   .flat()
   .find(entry => entry.family === 'IPv4' && !entry.internal && entry.cidr);

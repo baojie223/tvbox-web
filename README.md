@@ -4,7 +4,7 @@
 
 **面向浏览器与移动设备的本地影院级 Web 播放器**
 
-内置 Node.js 原生 4K 网盘点播解析、实时直播代理与原画无损封装，开箱即用，支持局域网与 Tailscale 安全访问。
+内置 Node.js 原生 4K 网盘点播解析、实时直播代理与原画无损封装，开箱即用，支持本机与局域网跨设备访问。
 
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22-339933?logo=node.js&logoColor=white)
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
@@ -23,7 +23,7 @@
 - **原画直出与无损封装**：保留原视频编码（`-c:v copy`），遇到 Matroska（MKV）或 E-AC-3 等浏览器不兼容音轨时自动通过 FFmpeg 转为 AAC 立体声并以约 0.5 秒 MP4 分片流式输出；自动提取内嵌 SRT / ASS / SSA 字幕并转为 WebVTT（优先默认简体中文），同时支持本地字幕加载、倍速、音量增益与画中画。
 - **高可用直播代理**：内置 IPv4 央卫直播与虎牙、斗鱼、YY 直播清单；支持 **HLS 302 边缘节点固定**与失效线路快速自动切换，并通过 FFmpeg 将 **HTTP-FLV 实时无损转封装为 fragmented MP4** 直接在浏览器播放。
 - **网盘扫码与会话加密存储**：支持夸克网盘（`/quark-login`）与百度网盘（`/baidu-login`）手机 App 扫码登录；在 Windows 上使用当前用户 **DPAPI** 加密保存在 `%LOCALAPPDATA%\TVBoxWeb\`，服务重启自动恢复。
-- **局域网与外网安全访问**：启动时自动探测局域网 IPv4 地址，同 Wi-Fi 下手机/平板扫码或直接输入地址即可观看；结合 Tailscale Serve 与严格 `Host` / `Origin` / 同子网校验，可安全穿透至外网。
+- **本机与局域网安全访问**：启动时自动探测局域网 IPv4 地址，同 Wi-Fi 下手机/平板直接打开地址即可观看；结合严格 `Host` / `Origin` / 同子网校验防止跨站或公网误访问。
 
 ---
 
@@ -60,34 +60,16 @@ pnpm dev
 
 ---
 
-## 手机、平板与外网访问
-
-### 局域网访问
+## 手机与平板局域网访问
 
 服务启动时会自动选择本机局域网网卡并在终端输出访问地址（例如 `http://192.168.0.102:4380`）。
 
 - 保持电脑运行，在同一 Wi-Fi 下使用手机或平板浏览器打开该地址即可。
 - 如被 Windows 防火墙拦截，请在专用网络放行对应端口（默认 TCP `4380`）的本地子网入站连接。
-- 多网卡环境可通过 `$env:TVBOX_LAN_IP = '192.168.0.102'` 指定网卡 IP；设为 `off` 则仅限本机（或 Tailscale Serve）访问。
+- 多网卡环境可通过 `$env:TVBOX_LAN_IP = '192.168.0.102'` 指定网卡 IP；设为 `off` 则仅限本机访问。
 
 > [!NOTE]
-> 局域网与 Tailscale 入口会共享服务端保存的网盘登录会话，请仅在受信任的网络与设备环境中使用；观看进度各自保存在浏览器的 `localStorage` 中。
-
-### Tailscale 外网 HTTPS 访问
-
-1. 确保电脑与移动设备登录同一 Tailscale tailnet，在 Windows 管理员 PowerShell 中配置 Serve：
-
-```powershell
-tailscale serve --bg http://127.0.0.1:4380
-tailscale serve status
-```
-
-2. 设置环境变量为输出中的 `https://...ts.net` 域名后启动服务：
-
-```powershell
-$env:TVBOX_PUBLIC_ORIGIN = 'https://your-device.your-tailnet.ts.net'
-pnpm start
-```
+> 局域网入口会共享服务端保存的网盘登录会话，请仅在受信任的 Wi-Fi 与设备环境中使用；观看进度各自保存在浏览器的 `localStorage` 中。
 
 ---
 
@@ -145,7 +127,7 @@ tvbox-web/
 │   ├── sources/             # 点播站点爬虫、直播 M3U/文本解析与流式聚合搜索
 │   ├── cloud/               # 夸克 / 百度网盘扫码登录、DPAPI 会话加解密与取流
 │   ├── media/               # 媒体签名令牌、HLS 重写、分块范围缓存与 FFmpeg 无损封装
-│   └── http/                # 访问控制（本机/局域网/Tailscale）、Zod 校验与公网防 SSRF
+│   └── http/                # 访问控制（本机/局域网）、Zod 校验与公网防 SSRF
 ├── web/                     # Vite + React 19 + TypeScript + Tailwind v4 + shadcn/ui 前端
 └── test/                    # node --test 单元测试与媒体封装集成测试
 ```
@@ -156,13 +138,12 @@ tvbox-web/
 
 ### 环境变量
 
-| 变量名                | 默认值              | 说明                                                                |
-| :-------------------- | :------------------ | :------------------------------------------------------------------ |
-| `TVBOX_PORT`          | `4380`              | 服务监听端口                                                        |
-| `TVBOX_LAN_IP`        | 自动探测            | 指定局域网网卡 IPv4 地址；设为 `off` 禁用局域网监听                 |
-| `TVBOX_PUBLIC_ORIGIN` | 无                  | Tailscale Serve 对外 HTTPS 地址（如 `https://host.tailnet.ts.net`） |
-| `TVBOX_OPEN`          | `0`                 | 设为 `1` 时在 Windows 启动后自动打开默认浏览器                      |
-| `TVBOX_FFMPEG`        | 内置依赖或 `ffmpeg` | 自定义 FFmpeg 可执行文件路径                                        |
+| 变量名         | 默认值              | 说明                                                |
+| :------------- | :------------------ | :-------------------------------------------------- |
+| `TVBOX_PORT`   | `4380`              | 服务监听端口                                        |
+| `TVBOX_LAN_IP` | 自动探测            | 指定局域网网卡 IPv4 地址；设为 `off` 禁用局域网监听 |
+| `TVBOX_OPEN`   | `0`                 | 设为 `1` 时在 Windows 启动后自动打开默认浏览器      |
+| `TVBOX_FFMPEG` | 内置依赖或 `ffmpeg` | 自定义 FFmpeg 可执行文件路径                        |
 
 ### 常用命令
 

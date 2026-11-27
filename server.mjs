@@ -314,7 +314,7 @@ const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === fileUR
 if (isEntrypoint) {
   const port = Number(process.env.TVBOX_PORT || 4380);
   const loopback = '127.0.0.1';
-  const access = networkAccess(process.env.TVBOX_LAN_IP, loopback, process.env.TVBOX_PUBLIC_ORIGIN);
+  const access = networkAccess(process.env.TVBOX_LAN_IP, loopback);
   let server;
   const app = createApp({ getInternalOrigin: () => `http://${loopback}:${server.address().port}` });
   const handleApp = getRequestListener(app.fetch);
@@ -346,7 +346,6 @@ if (isEntrypoint) {
     const url = `http://${loopback}:${server.address().port}`;
     console.log(`放映室已启动 · ${url}`);
     if (access.lanIp) console.log(`局域网地址 · http://${access.lanIp}:${server.address().port}`);
-    if (access.publicOrigin) console.log(`Tailscale Serve 地址 · ${access.publicOrigin}`);
     if (process.platform === 'win32' && process.env.TVBOX_OPEN === '1') {
       const browser = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
         stdio: 'ignore',

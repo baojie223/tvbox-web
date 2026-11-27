@@ -1,16 +1,7 @@
 import { BlockList, isIPv4 } from 'node:net';
 import { networkInterfaces } from 'node:os';
 
-export function networkAccess(lanIp, loopback, publicOrigin) {
-  const serveUrl = publicOrigin ? URL.parse(publicOrigin) : null;
-  if (
-    publicOrigin &&
-    (serveUrl?.protocol !== 'https:' ||
-      !serveUrl.hostname.endsWith('.ts.net') ||
-      (publicOrigin !== serveUrl.origin && publicOrigin !== `${serveUrl.origin}/`))
-  ) {
-    throw new Error('TVBOX_PUBLIC_ORIGIN 必须是 Tailscale Serve 提供的 HTTPS 地址。');
-  }
+export function networkAccess(lanIp, loopback) {
   const interfaces = Object.values(networkInterfaces()).flat();
   const ipv4 = interfaces.filter(entry => entry.family === 'IPv4' && !entry.internal && entry.cidr);
   let lan;
@@ -27,17 +18,13 @@ export function networkAccess(lanIp, loopback, publicOrigin) {
 
   return {
     lanIp: lan?.address,
-    publicOrigin: serveUrl?.origin,
     listenHost: lan ? '0.0.0.0' : loopback,
     origin(req, port) {
       const { localAddress, remoteAddress } = req.socket;
       const host = req.headers.host;
-      let origin = `http://${host}`;
+      const origin = `http://${host}`;
       if (localAddress === loopback && remoteAddress === loopback) {
-        if (req.headers['tailscale-funnel-request'] !== undefined) return;
-        if (serveUrl && host === serveUrl.host && req.headers['x-forwarded-proto'] === 'https') {
-          origin = serveUrl.origin;
-        } else if (host !== `${loopback}:${port}` && host !== `localhost:${port}`) return;
+        if (host !== `${loopback}:${port}` && host !== `localhost:${port}`) return;
       } else {
         if (
           !lan ||
