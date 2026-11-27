@@ -127,11 +127,11 @@ pnpm start
 
 ```mermaid
 flowchart LR
-  Client["React 19 + Vite + shadcn/ui"] -->|"REST / NDJSON / Media"| Server["Hono + Node HTTP Server"]
-  Server -->|"CORS / Subnet / Host Guard"| Guard["access.mjs + Zod"]
-  Server -->|"VOD & Live"| Sources["src/sources/ (8x 4K + Live)"]
-  Server -->|"QR Auth & Share API"| Cloud["src/cloud/ (Quark / Baidu DPAPI)"]
-  Server -->|"HLS / Range / Remux"| Media["src/media/ (Proxy + FFmpeg + LRU Cache)"]
+  Client["React 19 + Vite + shadcn/ui"] -->|REST · NDJSON · Media| Server["Hono + Node HTTP Server"]
+  Server -->|Host · Origin · Zod| Guard["src/http"]
+  Server -->|VOD · Live| Sources["src/sources - 8x 4K + Live"]
+  Server -->|QR Auth · Share API| Cloud["src/cloud - Quark + Baidu DPAPI"]
+  Server -->|HLS · Range · Remux| Media["src/media - Proxy + FFmpeg + LRU"]
 ```
 
 ### 目录结构
