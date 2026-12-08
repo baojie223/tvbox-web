@@ -14,6 +14,8 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '@/components/BrandLogo';
 import { MediaCard } from '@/components/MediaCard';
+import { SearchHistoryDropdown } from '@/components/SearchHistoryDropdown';
+import { WatchHistorySection } from '@/components/WatchHistorySection';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -32,7 +34,23 @@ import type {
   VodCatalogResponse,
   VodSource,
 } from '@/lib/types';
+import {
+  addSearchHistory,
+  clearSearchHistory,
+  filterSearchHistory,
+  readSearchHistory,
+  removeSearchHistoryItem,
+  SEARCH_HISTORY_STORAGE_KEY,
+} from '@/lib/search-history';
 import { cn } from '@/lib/utils';
+import {
+  clearWatchHistory,
+  readWatchHistory,
+  rememberMediaPoster,
+  removeWatchHistoryItem,
+  WATCH_HISTORY_STORAGE_KEY,
+  type WatchHistoryItem,
+} from '@/lib/watch-history';
 
 const PAGE_SIZE = 48;
 
@@ -65,6 +83,10 @@ export function LibraryPage() {
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchCardResult[]>([]);
   const [searchProgress, setSearchProgress] = useState('');
+  const [watchHistory, setWatchHistory] = useState<WatchHistoryItem[]>(() => readWatchHistory());
+  const [searchHistory, setSearchHistory] = useState<string[]>(() => readSearchHistory());
+  const [openHistoryBox, setOpenHistoryBox] = useState<'global' | 'source' | null>(null);
+  const [historyActiveIndex, setHistoryActiveIndex] = useState(-1);
 
   const listAbortRef = useRef<AbortController | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
@@ -132,7 +154,12 @@ export function LibraryPage() {
   }, []);
 
   const handleOpenCard = useCallback(
-    (event: React.MouseEvent<HTMLAnchorElement>, href: string) => {
+    (
+      event: React.MouseEvent<HTMLAnchorElement>,
+      href: string,
+      poster?: { sourceKeyOrId: string; mediaId: string; image?: string },
+    ) => {
+      if (poster?.image) rememberMediaPoster(poster.sourceKeyOrId, poster.mediaId, poster.image);
       saveLibraryPosition();
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       event.preventDefault();
@@ -140,6 +167,27 @@ export function LibraryPage() {
     },
     [saveLibraryPosition],
   );
+
+  const handleRemoveHistory = useCallback((key: string) => {
+    setWatchHistory(removeWatchHistoryItem(key));
+  }, []);
+
+  const handleClearHistory = useCallback(() => {
+    clearWatchHistory();
+    setWatchHistory([]);
+  }, []);
+
+  const handleRemoveSearchHistory = useCallback((keyword: string) => {
+    setSearchHistory(removeSearchHistoryItem(keyword));
+    setHistoryActiveIndex(-1);
+  }, []);
+
+  const handleClearSearchHistory = useCallback(() => {
+    clearSearchHistory();
+    setSearchHistory([]);
+    setOpenHistoryBox(null);
+    setHistoryActiveIndex(-1);
+  }, []);
 
   const loadLibrary = useCallback(
     async (opts?: {
@@ -485,6 +533,29 @@ export function LibraryPage() {
     };
   }, [loadConfig]);
 
+  // Keep watch & search history fresh on bfcache restore, tab focus, or cross-tab updates
+  useEffect(() => {
+    const refresh = () => {
+      setWatchHistory(readWatchHistory());
+      setSearchHistory(readSearchHistory());
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === WATCH_HISTORY_STORAGE_KEY) setWatchHistory(readWatchHistory());
+      if (!event.key || event.key === SEARCH_HISTORY_STORAGE_KEY) setSearchHistory(readSearchHistory());
+    };
+    window.addEventListener('pageshow', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('pageshow', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
   // Press `/` to focus global search
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -527,24 +598,96 @@ export function LibraryPage() {
     librarySectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
-  function handleGlobalSearchSubmit(event: React.FormEvent) {
-    event.preventDefault();
+  const globalHistorySuggestions = useMemo(
+    () => filterSearchHistory(searchHistory, globalQuery),
+    [globalQuery, searchHistory],
+  );
+
+  const sourceHistorySuggestions = useMemo(
+    () => filterSearchHistory(searchHistory, sourceQuery),
+    [searchHistory, sourceQuery],
+  );
+
+  function runGlobalSearch(rawKeyword: string) {
     if (!config || (!config.sites.length && !config.lives.length)) {
       setSearchFeedback(config ? '当前没有可用片源。' : '请等待片源加载完成，再搜索。');
       return;
     }
     setSearchFeedback('');
-    const keyword = globalQuery.trim();
-    if (keyword) void searchLibrary(keyword);
-    else resetAndLoad();
+    setOpenHistoryBox(null);
+    setHistoryActiveIndex(-1);
+    const keyword = rawKeyword.trim();
+    if (keyword) {
+      setGlobalQuery(keyword);
+      setSearchHistory(addSearchHistory(keyword));
+      void searchLibrary(keyword);
+    } else {
+      resetAndLoad();
+    }
+  }
+
+  function runSourceSearch(rawKeyword: string) {
+    if (!activeSource) return;
+    setOpenHistoryBox(null);
+    setHistoryActiveIndex(-1);
+    const keyword = rawKeyword.trim();
+    if (keyword) {
+      setSourceQuery(keyword);
+      setSearchHistory(addSearchHistory(keyword));
+      void searchLibrary(keyword, activeSource);
+    } else {
+      resetAndLoad();
+    }
+  }
+
+  function handleGlobalSearchSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    runGlobalSearch(globalQuery);
   }
 
   function handleSourceSearchSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (!activeSource) return;
-    const keyword = sourceQuery.trim();
-    if (keyword) void searchLibrary(keyword, activeSource);
-    else resetAndLoad();
+    runSourceSearch(sourceQuery);
+  }
+
+  function handleSearchKeyDown(
+    event: React.KeyboardEvent<HTMLInputElement>,
+    box: 'global' | 'source',
+    suggestions: string[],
+    onRun: (keyword: string) => void,
+  ) {
+    if (event.key === 'Escape') {
+      if (openHistoryBox === box) {
+        event.preventDefault();
+        setOpenHistoryBox(null);
+        setHistoryActiveIndex(-1);
+      }
+      return;
+    }
+    if (!suggestions.length) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (openHistoryBox !== box) {
+        setOpenHistoryBox(box);
+        setHistoryActiveIndex(0);
+      } else {
+        setHistoryActiveIndex(prev => (prev + 1) % suggestions.length);
+      }
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (openHistoryBox !== box) {
+        setOpenHistoryBox(box);
+        setHistoryActiveIndex(suggestions.length - 1);
+      } else {
+        setHistoryActiveIndex(prev => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+      }
+    } else if (event.key === 'Enter' && openHistoryBox === box && historyActiveIndex >= 0) {
+      const picked = suggestions[historyActiveIndex];
+      if (picked) {
+        event.preventDefault();
+        onRun(picked);
+      }
+    }
   }
 
   const isLive = mode === 'live';
@@ -588,6 +731,12 @@ export function LibraryPage() {
             role="search"
             aria-label="全片源搜索"
             onSubmit={handleGlobalSearchSubmit}
+            onBlur={event => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setOpenHistoryBox(prev => (prev === 'global' ? null : prev));
+                setHistoryActiveIndex(-1);
+              }
+            }}
             className="relative order-3 w-full lg:order-2 lg:max-w-lg lg:flex-1"
           >
             <div className="relative flex items-center">
@@ -596,10 +745,23 @@ export function LibraryPage() {
                 ref={globalSearchInputRef}
                 type="search"
                 value={globalQuery}
+                onFocus={() => {
+                  setOpenHistoryBox('global');
+                  setHistoryActiveIndex(-1);
+                }}
+                onClick={() => {
+                  if (openHistoryBox !== 'global') {
+                    setOpenHistoryBox('global');
+                    setHistoryActiveIndex(-1);
+                  }
+                }}
+                onKeyDown={e => handleSearchKeyDown(e, 'global', globalHistorySuggestions, runGlobalSearch)}
                 onChange={e => {
                   const val = e.target.value;
                   setGlobalQuery(val);
                   setSearchFeedback('');
+                  setOpenHistoryBox('global');
+                  setHistoryActiveIndex(-1);
                   if (!val && searchTerm && !sourceSearch) resetAndLoad();
                 }}
                 placeholder="搜索全部片源与直播频道…"
@@ -614,7 +776,9 @@ export function LibraryPage() {
                   onClick={() => {
                     setGlobalQuery('');
                     setSearchFeedback('');
+                    setHistoryActiveIndex(-1);
                     if (searchTerm && !sourceSearch) resetAndLoad();
+                    globalSearchInputRef.current?.focus();
                   }}
                   aria-label="清空搜索"
                   className="absolute right-[4.3rem] rounded-md p-1 text-muted-foreground hover:bg-white/10 hover:text-foreground cursor-pointer"
@@ -631,13 +795,24 @@ export function LibraryPage() {
                 搜索
               </Button>
             </div>
-            {searchFeedback && (
+            {searchFeedback ? (
               <div
                 role="status"
                 className="absolute left-0 top-[calc(100%+6px)] z-40 rounded-xl border border-white/12 bg-popover/95 px-3 py-2 text-xs text-muted-foreground shadow-xl backdrop-blur-xl"
               >
                 {searchFeedback}
               </div>
+            ) : (
+              openHistoryBox === 'global' && (
+                <SearchHistoryDropdown
+                  items={globalHistorySuggestions}
+                  activeIndex={historyActiveIndex}
+                  onSelect={runGlobalSearch}
+                  onRemove={handleRemoveSearchHistory}
+                  onClear={handleClearSearchHistory}
+                  onHoverIndex={setHistoryActiveIndex}
+                />
+              )
             )}
           </form>
         </div>
@@ -802,6 +977,16 @@ export function LibraryPage() {
             </div>
           </section>
 
+          {/* Watch History Section */}
+          {!isSearchMode && watchHistory.length > 0 && (
+            <WatchHistorySection
+              items={watchHistory}
+              onOpen={handleOpenCard}
+              onRemove={handleRemoveHistory}
+              onClear={handleClearHistory}
+            />
+          )}
+
           {/* Library Section */}
           <section ref={librarySectionRef} aria-busy={loadingLibrary} className="mt-6 space-y-4">
             {/* Toolbar: Heading + Count + Source Search */}
@@ -859,15 +1044,34 @@ export function LibraryPage() {
                   role="search"
                   aria-label="片源内搜索"
                   onSubmit={handleSourceSearchSubmit}
+                  onBlur={event => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                      setOpenHistoryBox(prev => (prev === 'source' ? null : prev));
+                      setHistoryActiveIndex(-1);
+                    }
+                  }}
                   className="relative flex w-full items-center sm:w-72"
                 >
                   <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-muted-foreground" />
                   <Input
                     type="search"
                     value={sourceQuery}
+                    onFocus={() => {
+                      setOpenHistoryBox('source');
+                      setHistoryActiveIndex(-1);
+                    }}
+                    onClick={() => {
+                      if (openHistoryBox !== 'source') {
+                        setOpenHistoryBox('source');
+                        setHistoryActiveIndex(-1);
+                      }
+                    }}
+                    onKeyDown={e => handleSearchKeyDown(e, 'source', sourceHistorySuggestions, runSourceSearch)}
                     onChange={e => {
                       const val = e.target.value;
                       setSourceQuery(val);
+                      setOpenHistoryBox('source');
+                      setHistoryActiveIndex(-1);
                       if (!val && sourceSearch) resetAndLoad();
                     }}
                     placeholder={`在「${activeSource.name}」内搜索…`}
@@ -884,6 +1088,17 @@ export function LibraryPage() {
                   >
                     搜索
                   </Button>
+                  {openHistoryBox === 'source' && (
+                    <SearchHistoryDropdown
+                      items={sourceHistorySuggestions}
+                      activeIndex={historyActiveIndex}
+                      onSelect={runSourceSearch}
+                      onRemove={handleRemoveSearchHistory}
+                      onClear={handleClearSearchHistory}
+                      onHoverIndex={setHistoryActiveIndex}
+                      compact
+                    />
+                  )}
                 </form>
               )}
             </div>
@@ -964,6 +1179,13 @@ export function LibraryPage() {
                   ? searchResults.map(entry => {
                       const label = [entry.source.name, entry.qualifier].filter(Boolean).join(' · ');
                       const href = watchUrl(entry.item.id, entry.live, entry.source);
+                      const poster = entry.live
+                        ? undefined
+                        : {
+                            sourceKeyOrId: entry.source.key || entry.source.id,
+                            mediaId: entry.item.id,
+                            image: (entry.item as VodCatalogItem).image,
+                          };
                       return (
                         <MediaCard
                           key={entry.key}
@@ -971,14 +1193,29 @@ export function LibraryPage() {
                           live={entry.live}
                           href={href}
                           sourceLabel={label}
-                          onOpen={handleOpenCard}
+                          onOpen={(event, targetHref) => handleOpenCard(event, targetHref, poster)}
                         />
                       );
                     })
                   : activeSource &&
                     visibleItems.map(item => {
                       const href = watchUrl(item.id, isLive, activeSource);
-                      return <MediaCard key={item.id} item={item} live={isLive} href={href} onOpen={handleOpenCard} />;
+                      const poster = isLive
+                        ? undefined
+                        : {
+                            sourceKeyOrId: activeSource.key || activeSource.id,
+                            mediaId: item.id,
+                            image: (item as VodCatalogItem).image,
+                          };
+                      return (
+                        <MediaCard
+                          key={item.id}
+                          item={item}
+                          live={isLive}
+                          href={href}
+                          onOpen={(event, targetHref) => handleOpenCard(event, targetHref, poster)}
+                        />
+                      );
                     })}
               </div>
             )}

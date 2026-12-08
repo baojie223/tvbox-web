@@ -3,6 +3,8 @@ import Hls from 'hls.js';
 import {
   AlertCircle,
   ArrowLeft,
+  Captions,
+  Check,
   Cloud,
   Expand,
   Film,
@@ -19,6 +21,7 @@ import {
   Shrink,
   SkipBack,
   SkipForward,
+  Upload,
   Volume2,
   VolumeX,
   Zap,
@@ -29,8 +32,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { request, sourceRequest, type ApiError } from '@/lib/api';
 import { playCompatibleMedia } from '@/lib/compatible-playback';
+import { managedSubtitle, visibleSubtitleTrack } from '@/lib/embedded-subtitles';
+import {
+  applyCueOffset,
+  clampSubtitleOffset,
+  parseSubtitleCues,
+  subtitleTrackKey,
+  type SubtitleSize,
+  type SubtitleStylePreference,
+  type SubtitleTrackOption,
+} from '@/lib/subtitles';
 import type {
   EpisodeItem,
+  ExternalSubtitleItem,
   LiveSource,
   MediaDetail,
   PlayLine,
@@ -40,6 +54,7 @@ import type {
   VodSource,
 } from '@/lib/types';
 import { cn, formatSize, formatTime, readPreference, writePreference } from '@/lib/utils';
+import { upsertWatchHistory } from '@/lib/watch-history';
 
 declare global {
   interface Window {
@@ -139,6 +154,14 @@ const BOOSTS = [
   { value: '12', label: '增益 12×' },
 ];
 
+function readSubtitleStyle(): SubtitleStylePreference {
+  const saved = readPreference<Partial<SubtitleStylePreference>>('tvbox-subtitle-style', {});
+  return {
+    offset: clampSubtitleOffset(Number(saved.offset) || 0),
+    size: saved.size === 'small' || saved.size === 'large' ? saved.size : 'medium',
+  };
+}
+
 export function WatchPage() {
   const params = useMemo(() => new URLSearchParams(location.search), []);
   const live = params.get('mode') === 'live';
@@ -162,6 +185,9 @@ export function WatchPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const screenRef = useRef<HTMLDivElement>(null);
   const controlsRef = useRef<HTMLDivElement>(null);
+  const subtitleButtonRef = useRef<HTMLButtonElement>(null);
+  const subtitlePopoverRef = useRef<HTMLDivElement>(null);
+  const subtitleFileInputRef = useRef<HTMLInputElement>(null);
 
   // Playback lifecycle refs (imperative media handles)
   const hlsRef = useRef<Hls | null>(null);
@@ -180,6 +206,18 @@ export function WatchPage() {
   const controlsTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const audioBoostRef = useRef<{ context: AudioContext; gain: GainNode } | null>(null);
   const autoplayNextRef = useRef(true);
+  const ownTrackRef = useRef<{ track: TextTrack; remove: () => void } | null>(null);
+  const ownTrackSelectedRef = useRef(false);
+  const loadedCloudIdRef = useRef<string | null>(null);
+  const cloudSubtitleCacheRef = useRef<Map<string, { name: string; text: string }>>(new Map());
+  const subtitlePrefRef = useRef<string | null>(readPreference<string | null>('tvbox-subtitle', null));
+  const subtitleStyleRef = useRef<SubtitleStylePreference>(readSubtitleStyle());
+  const cueOriginalTimesRef = useRef<WeakMap<TextTrackCue, [number, number, number | undefined]>>(new WeakMap());
+  const subtitleMenuOpenRef = useRef(false);
+  const dismissedSubtitleMenuRef = useRef(false);
+  const subtitleFileRevisionRef = useRef(0);
+  const cloudSubtitleSerialRef = useRef(0);
+  const syncSubtitlesRef = useRef<() => void>(() => {});
 
   // React UI state
   const [title, setTitle] = useState('放映室');
@@ -227,6 +265,15 @@ export function WatchPage() {
   const [qualityOptions, setQualityOptions] = useState<QualityOption[]>([]);
   const [qualityValue, setQualityValue] = useState('auto');
 
+  const [subtitleOptions, setSubtitleOptions] = useState<SubtitleTrackOption[]>([]);
+  const [selectedSubtitle, setSelectedSubtitle] = useState('off');
+  const [cloudSubtitles, setCloudSubtitles] = useState<ExternalSubtitleItem[]>([]);
+  const [loadingCloudSubtitleId, setLoadingCloudSubtitleId] = useState<string | null>(null);
+  const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const [subtitleMenuOpen, setSubtitleMenuOpen] = useState(false);
+  const [subtitleSize, setSubtitleSize] = useState<SubtitleSize>(() => subtitleStyleRef.current.size);
+  const [subtitleOffset, setSubtitleOffset] = useState<number>(() => subtitleStyleRef.current.offset);
+
   const supportsAudioBoost = useMemo(
     () => typeof window !== 'undefined' && Boolean(window.AudioContext || window.webkitAudioContext),
     [],
@@ -235,6 +282,124 @@ export function WatchPage() {
   useEffect(() => {
     autoplayNextRef.current = autoplayNext;
   }, [autoplayNext]);
+
+  useEffect(() => {
+    subtitleMenuOpenRef.current = subtitleMenuOpen;
+  }, [subtitleMenuOpen]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) video.dataset.subtitleSize = subtitleSize;
+  }, [subtitleSize]);
+
+  const applySubtitleSelection = useCallback((targetValue: string) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const hls = hlsRef.current;
+    const nativeTracks = [...video.textTracks].filter(track => visibleSubtitleTrack(track, hls));
+
+    let activeNativeTrack: TextTrack | null = null;
+    let activeHlsIndex = -1;
+
+    if (targetValue.startsWith('cloud:')) {
+      activeNativeTrack = ownTrackRef.current?.track ?? null;
+    } else if (targetValue.startsWith('native:')) {
+      const index = Number(targetValue.slice(7));
+      activeNativeTrack = nativeTracks[index] ?? null;
+    } else if (targetValue.startsWith('hls:')) {
+      activeHlsIndex = Number(targetValue.slice(4));
+    }
+
+    for (const track of nativeTracks) {
+      const mode: TextTrackMode = track === activeNativeTrack ? 'showing' : 'hidden';
+      if (track.mode !== mode) track.mode = mode;
+    }
+    if (hls) {
+      if (hls.subtitleTrack !== activeHlsIndex) hls.subtitleTrack = activeHlsIndex;
+      hls.subtitleDisplay = activeHlsIndex >= 0;
+    }
+    applyCueOffset(video.textTracks, cueOriginalTimesRef.current, subtitleStyleRef.current.offset);
+    video.textTracks.dispatchEvent(new Event('change'));
+  }, []);
+
+  const syncSubtitles = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const hls = hlsRef.current;
+    const nativeTracks = [...video.textTracks].filter(track => visibleSubtitleTrack(track, hls));
+    const remoteTracks = hls?.subtitleTracks ?? [];
+
+    const options: SubtitleTrackOption[] = [];
+    let ownOptionId: string | null = null;
+
+    nativeTracks.forEach((track, index) => {
+      if (loadedCloudIdRef.current && ownTrackRef.current?.track === track) {
+        ownOptionId = `cloud:${loadedCloudIdRef.current}`;
+        return;
+      }
+      const id = `native:${index}`;
+      if (ownTrackRef.current?.track === track) ownOptionId = id;
+      options.push({
+        id,
+        kind: 'native',
+        index,
+        label: track.label || track.language || `字幕 ${index + 1}`,
+        key: subtitleTrackKey(track.language, track.label),
+      });
+    });
+
+    remoteTracks.forEach((track, index) => {
+      options.push({
+        id: `hls:${index}`,
+        kind: 'hls',
+        index,
+        label: track.name || track.lang || `字幕 ${index + 1}`,
+        key: subtitleTrackKey(track.lang ?? '', track.name ?? ''),
+      });
+    });
+
+    let nextSelected = 'off';
+    const pref = subtitlePrefRef.current;
+    if (ownTrackSelectedRef.current && ownOptionId) {
+      nextSelected = ownOptionId;
+    } else if (pref === '') {
+      nextSelected = 'off';
+    } else if (pref !== null) {
+      nextSelected = options.find(opt => opt.key === pref)?.id ?? 'off';
+    } else {
+      const fallbackIdx = nativeTracks.findIndex(
+        track => track !== ownTrackRef.current?.track && (track.mode === 'showing' || track.language === 'zh-Hans'),
+      );
+      if (fallbackIdx >= 0) nextSelected = `native:${fallbackIdx}`;
+    }
+
+    setSubtitleOptions(options);
+    setSelectedSubtitle(nextSelected);
+    applySubtitleSelection(nextSelected);
+  }, [applySubtitleSelection]);
+
+  syncSubtitlesRef.current = syncSubtitles;
+
+  const addExternalSubtitle = useCallback(
+    (name: string, text: string, cloudId: string | null = null) => {
+      const video = videoRef.current;
+      if (!video) return;
+      const extension = name.split('.').pop()?.toLowerCase() ?? '';
+      const cues = parseSubtitleCues(text, extension);
+      if (!cues.length) {
+        throw new Error('没有读到有效字幕，请选择 UTF-8 编码的 SRT、VTT 或 ASS。');
+      }
+      ownTrackRef.current?.remove();
+      const entry = managedSubtitle(video, name);
+      for (const cue of cues) entry.track.addCue(new VTTCue(cue.start, cue.end, cue.text));
+      ownTrackRef.current = entry;
+      loadedCloudIdRef.current = cloudId;
+      ownTrackSelectedRef.current = true;
+      setSubtitleError(null);
+      syncSubtitles();
+    },
+    [syncSubtitles],
+  );
 
   const saveProgress = useCallback(
     (force = false) => {
@@ -251,13 +416,28 @@ export function WatchPage() {
         return;
       }
       lastSavedRef.current = Date.now();
+      const lineName = cv.lines[cv.lineIndex]?.name ?? '';
+      const episodeName = activeEpisodeRef.current.name;
       writePreference(progressKey, {
         time: video.currentTime,
-        line: cv.lines[cv.lineIndex]?.name,
-        episode: activeEpisodeRef.current.name,
+        line: lineName,
+        episode: episodeName,
       });
+      if (mediaId) {
+        upsertWatchHistory({
+          mediaId,
+          sourceId: cv.source.id,
+          sourceKey: cv.source.key || sourceKeyParam || undefined,
+          sourceName: cv.source.name,
+          title: cv.detail.title || cv.source.name,
+          line: lineName,
+          episode: episodeName,
+          time: video.currentTime,
+          duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined,
+        });
+      }
     },
-    [live, progressKey],
+    [live, mediaId, progressKey, sourceKeyParam],
   );
 
   const stopPlayback = useCallback(() => {
@@ -266,9 +446,21 @@ export function WatchPage() {
     playAbortRef.current?.abort();
     playAbortRef.current = null;
     activeEpisodeRef.current = undefined;
+    ownTrackRef.current?.remove();
+    ownTrackRef.current = null;
+    ownTrackSelectedRef.current = false;
+    loadedCloudIdRef.current = null;
+    cloudSubtitleCacheRef.current.clear();
+    cloudSubtitleSerialRef.current++;
+    subtitleFileRevisionRef.current++;
     setBufferHelp(null);
     setQualityMode('none');
     setQualityOptions([]);
+    setCloudSubtitles([]);
+    setSubtitleOptions([]);
+    setSelectedSubtitle('off');
+    setLoadingCloudSubtitleId(null);
+    setSubtitleError(null);
     const video = videoRef.current;
     if (video) {
       video.onerror = null;
@@ -290,11 +482,12 @@ export function WatchPage() {
   const scheduleControlsHide = useCallback(() => {
     clearTimeout(controlsTimerRef.current);
     const video = videoRef.current;
-    if (!video || video.paused || video.ended) return;
+    if (!video || video.paused || video.ended || subtitleMenuOpenRef.current) return;
     controlsTimerRef.current = setTimeout(() => {
       const controls = controlsRef.current;
       const usingControls =
         previewingSeekRef.current ||
+        subtitleMenuOpenRef.current ||
         Boolean(controls?.matches(':active')) ||
         Boolean(controls?.querySelector(':focus-visible'));
       if (
@@ -418,6 +611,7 @@ export function WatchPage() {
 
       stopPlayback();
       activeEpisodeRef.current = episode;
+      lastSavedRef.current = 0;
       const resume = restoreTimeRef.current;
       restoreTimeRef.current = 0;
       const version = playbackVersionRef.current;
@@ -538,6 +732,7 @@ export function WatchPage() {
       }
 
       if (version !== playbackVersionRef.current || !media.url) return;
+      setCloudSubtitles(media.externalSubtitles ?? []);
 
       const mediaFailed = async () => {
         const code = video.error?.code;
@@ -703,6 +898,7 @@ export function WatchPage() {
       if (media.compatible) {
         stage = '原画封装';
         if (preferOriginal) setFeedback({ text: '正在缓冲原画（保留原视频编码）…', error: false });
+        syncSubtitles();
         playCompatibleMedia(
           video,
           { url: media.url, compatible: media.compatible },
@@ -717,6 +913,7 @@ export function WatchPage() {
         });
       } else if (!isHls || nativeHls) {
         nativePlayback = true;
+        syncSubtitles();
         video.src = media.url;
         play();
       } else if (Hls.isSupported()) {
@@ -743,8 +940,18 @@ export function WatchPage() {
               },
         );
         hlsRef.current = instance;
+        syncSubtitles();
+
+        for (const evt of [Hls.Events.SUBTITLE_TRACKS_UPDATED, Hls.Events.SUBTITLE_TRACK_SWITCH] as const) {
+          instance.on(evt, () => {
+            queueMicrotask(() => {
+              if (!controller.signal.aborted) syncSubtitles();
+            });
+          });
+        }
 
         instance.on(Hls.Events.MANIFEST_PARSED, () => {
+          syncSubtitles();
           if (!providerOptions.length && instance.levels.length >= 2) {
             const opts: QualityOption[] = [
               { id: '-1', name: '自动' },
@@ -804,7 +1011,7 @@ export function WatchPage() {
         fail('当前浏览器缺少 HLS 播放支持，请使用支持 HLS 的浏览器。');
       }
     },
-    [live, mobileDevice, offerFasterLine, saveProgress, stopPlayback],
+    [live, mobileDevice, offerFasterLine, saveProgress, stopPlayback, syncSubtitles],
   );
 
   const renderPlayer = useCallback(
@@ -920,11 +1127,21 @@ export function WatchPage() {
             : (requested ?? readPreference<SavedProgress>(progressKey, {}));
 
         const playableLines = detail.lines.filter(l => l.episodes.length);
-        const nextLineIndex = Math.max(
+        let nextLineIndex = Math.max(
           0,
           playableLines.findIndex(l => l.name === saved.line),
         );
-        const matched = playableLines[nextLineIndex]?.episodes.findIndex(ep => ep.name === saved.episode) ?? -1;
+        let matched = playableLines[nextLineIndex]?.episodes.findIndex(ep => ep.name === saved.episode) ?? -1;
+        if (matched < 0 && saved.episode) {
+          for (let i = 0; i < playableLines.length; i++) {
+            const idx = playableLines[i].episodes.findIndex(ep => ep.name === saved.episode);
+            if (idx >= 0) {
+              nextLineIndex = i;
+              matched = idx;
+              break;
+            }
+          }
+        }
         const nextEpisodeIndex = Math.max(0, matched);
         restoreTimeRef.current = matched >= 0 ? (saved.time ?? 0) : 0;
         setEpisodeGroup(Math.floor(nextEpisodeIndex / 50));
@@ -983,8 +1200,12 @@ export function WatchPage() {
       );
       setCaptionsVisible(visible);
     };
+    const onTrackListChange = () => syncSubtitlesRef.current();
     for (const evt of ['addtrack', 'removetrack', 'change'] as const) {
       video.textTracks.addEventListener(evt, syncCaptionLayout);
+    }
+    for (const evt of ['addtrack', 'removetrack'] as const) {
+      video.textTracks.addEventListener(evt, onTrackListChange);
     }
     syncCaptionLayout();
 
@@ -1045,7 +1266,12 @@ export function WatchPage() {
         }
       }
     };
-    const onTimeUpdateSave = () => saveProgress();
+    const onTimeUpdateSave = () => {
+      saveProgress();
+      if (subtitleStyleRef.current.offset !== 0) {
+        applyCueOffset(video.textTracks, cueOriginalTimesRef.current, subtitleStyleRef.current.offset);
+      }
+    };
     const onPauseSave = () => saveProgress(true);
     const onEnterPip = () => setPipActive(true);
     const onLeavePip = () => setPipActive(false);
@@ -1065,9 +1291,16 @@ export function WatchPage() {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-      if (event.key === 'Escape' && !document.fullscreenElement) {
-        setWebFullscreen(false);
-        return;
+      if (event.key === 'Escape') {
+        if (subtitleMenuOpenRef.current) {
+          setSubtitleMenuOpen(false);
+          scheduleControlsHide();
+          return;
+        }
+        if (!document.fullscreenElement) {
+          setWebFullscreen(false);
+          return;
+        }
       }
       if (event.code === 'Space' || event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -1120,6 +1353,7 @@ export function WatchPage() {
     video.addEventListener('ended', onEnded);
     video.addEventListener('timeupdate', onTimeUpdateSave);
     video.addEventListener('pause', onPauseSave);
+    video.addEventListener('seeked', onPauseSave);
     video.addEventListener('enterpictureinpicture', onEnterPip);
     video.addEventListener('leavepictureinpicture', onLeavePip);
     document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -1137,6 +1371,9 @@ export function WatchPage() {
       for (const evt of ['addtrack', 'removetrack', 'change'] as const) {
         video.textTracks.removeEventListener(evt, syncCaptionLayout);
       }
+      for (const evt of ['addtrack', 'removetrack'] as const) {
+        video.textTracks.removeEventListener(evt, onTrackListChange);
+      }
       for (const evt of playbackEvents) video.removeEventListener(evt, syncPlayback);
       for (const evt of posEvents) video.removeEventListener(evt, syncPosition);
       video.removeEventListener('emptied', onEmptied);
@@ -1146,6 +1383,7 @@ export function WatchPage() {
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('timeupdate', onTimeUpdateSave);
       video.removeEventListener('pause', onPauseSave);
+      video.removeEventListener('seeked', onPauseSave);
       video.removeEventListener('enterpictureinpicture', onEnterPip);
       video.removeEventListener('leavepictureinpicture', onLeavePip);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
@@ -1154,7 +1392,21 @@ export function WatchPage() {
       window.removeEventListener('pageshow', onPageShow);
       onPageHide();
     };
-  }, [chooseEpisode, live, saveProgress, showControls, stopPlayback]);
+  }, [chooseEpisode, live, saveProgress, scheduleControlsHide, showControls, stopPlayback]);
+
+  useEffect(() => {
+    if (!subtitleMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (subtitlePopoverRef.current?.contains(target) || subtitleButtonRef.current?.contains(target)) return;
+      if (videoRef.current?.contains(target)) dismissedSubtitleMenuRef.current = true;
+      setSubtitleMenuOpen(false);
+      scheduleControlsHide();
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [scheduleControlsHide, subtitleMenuOpen]);
 
   // Control handlers
   function togglePlayback() {
@@ -1165,6 +1417,11 @@ export function WatchPage() {
   }
 
   function handleVideoClick() {
+    if (dismissedSubtitleMenuRef.current) {
+      dismissedSubtitleMenuRef.current = false;
+      showControls();
+      return;
+    }
     if (controlsHidden) showControls();
     else togglePlayback();
   }
@@ -1245,6 +1502,93 @@ export function WatchPage() {
       const selectedOpt = qualityOptions.find(o => o.id === val);
       writePreference('tvbox-hls-quality', selectedOpt?.name ?? '');
     }
+  }
+
+  function selectSubtitleTrack(id: string) {
+    setSubtitleError(null);
+    if (id === 'off') {
+      ownTrackSelectedRef.current = false;
+      subtitlePrefRef.current = '';
+      writePreference('tvbox-subtitle', '');
+    } else {
+      const option = subtitleOptions.find(opt => opt.id === id);
+      const video = videoRef.current;
+      const hls = hlsRef.current;
+      const isOwnLocalTrack = Boolean(
+        video &&
+        option?.kind === 'native' &&
+        ownTrackRef.current &&
+        [...video.textTracks].filter(track => visibleSubtitleTrack(track, hls))[option.index] ===
+          ownTrackRef.current.track,
+      );
+      ownTrackSelectedRef.current = isOwnLocalTrack;
+      if (option && !isOwnLocalTrack) {
+        subtitlePrefRef.current = option.key;
+        writePreference('tvbox-subtitle', option.key);
+      }
+    }
+    setSelectedSubtitle(id);
+    applySubtitleSelection(id);
+  }
+
+  async function selectCloudSubtitle(item: ExternalSubtitleItem) {
+    setSubtitleError(null);
+    const cached = cloudSubtitleCacheRef.current.get(item.id);
+    if (cached) {
+      try {
+        addExternalSubtitle(cached.name, cached.text, item.id);
+      } catch (error) {
+        setSubtitleError(error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+    const signal = playAbortRef.current?.signal;
+    const turn = ++cloudSubtitleSerialRef.current;
+    setLoadingCloudSubtitleId(item.id);
+    try {
+      const result = await sourceRequest<{ name: string; text: string }>('baidu/subtitle', { id: item.id }, { signal });
+      if (signal?.aborted || turn !== cloudSubtitleSerialRef.current) return;
+      cloudSubtitleCacheRef.current.set(item.id, result);
+      addExternalSubtitle(result.name, result.text, item.id);
+    } catch (error) {
+      if (signal?.aborted || turn !== cloudSubtitleSerialRef.current) return;
+      setSubtitleError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (turn === cloudSubtitleSerialRef.current) setLoadingCloudSubtitleId(null);
+    }
+  }
+
+  async function handleLocalSubtitleFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const input = event.target.files?.[0];
+    event.target.value = '';
+    if (!input) return;
+    const signal = playAbortRef.current?.signal;
+    const turn = ++subtitleFileRevisionRef.current;
+    try {
+      if (input.size > 4 * 1024 * 1024) throw new Error('字幕文件超过 4 MB。');
+      const text = await input.text();
+      if (signal?.aborted || turn !== subtitleFileRevisionRef.current) return;
+      addExternalSubtitle(input.name, text);
+    } catch (error) {
+      if (!signal?.aborted) setSubtitleError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function handleSubtitleSizeChange(size: SubtitleSize) {
+    setSubtitleSize(size);
+    const style: SubtitleStylePreference = { offset: subtitleOffset, size };
+    subtitleStyleRef.current = style;
+    writePreference('tvbox-subtitle-style', style);
+  }
+
+  function handleSubtitleOffsetChange(nextOffset: number) {
+    const clamped = clampSubtitleOffset(nextOffset);
+    setSubtitleOffset(clamped);
+    const style: SubtitleStylePreference = { offset: clamped, size: subtitleSize };
+    subtitleStyleRef.current = style;
+    writePreference('tvbox-subtitle-style', style);
+    const video = videoRef.current;
+    if (video) applyCueOffset(video.textTracks, cueOriginalTimesRef.current, clamped);
   }
 
   async function togglePip() {
@@ -1340,6 +1684,13 @@ export function WatchPage() {
       : `距直播 ${formatTime(rangeMax - currentTime)}`
     : `${formatTime(currentTime)} / ${formatTime(rangeMax)}`;
 
+  const activeSubtitleLabel =
+    selectedSubtitle === 'off'
+      ? ''
+      : selectedSubtitle.startsWith('cloud:')
+        ? (cloudSubtitles.find(item => `cloud:${item.id}` === selectedSubtitle)?.name ?? '字幕')
+        : (subtitleOptions.find(opt => opt.id === selectedSubtitle)?.label ?? '字幕');
+
   return (
     <div className="cinema-backdrop min-h-dvh pb-12">
       <div className="mx-auto max-w-[1640px] px-4 pt-4 sm:px-6 lg:px-8">
@@ -1426,11 +1777,201 @@ export function WatchPage() {
                 className={cn(
                   'z-10 flex flex-col gap-1.5 px-3 pb-2.5 pt-6 transition-opacity duration-200 sm:px-4',
                   captionsVisible
-                    ? 'static flex-none bg-[#101014] pt-2.5'
+                    ? 'relative flex-none bg-[#101014] pt-2.5'
                     : 'absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent',
-                  controlsHidden && !captionsVisible && 'pointer-events-none opacity-0',
+                  controlsHidden && !captionsVisible && !subtitleMenuOpen && 'pointer-events-none opacity-0',
                 )}
               >
+                {subtitleMenuOpen && (
+                  <div
+                    ref={subtitlePopoverRef}
+                    role="dialog"
+                    aria-label="字幕设置"
+                    className="absolute bottom-full right-3 z-30 mb-2 w-[min(20rem,calc(100vw-2rem))] max-h-[min(24rem,60dvh)] overflow-y-auto rounded-xl border border-white/14 bg-[#14141a]/95 p-3 text-xs text-popover-foreground shadow-xl shadow-black/70 backdrop-blur-xl"
+                  >
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="font-semibold text-foreground">字幕轨道</span>
+                      <button
+                        type="button"
+                        onClick={() => subtitleFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 rounded-md border border-white/12 bg-white/[0.05] px-2 py-1 text-[11px] font-medium text-zinc-200 transition-colors hover:bg-white/12 hover:text-white cursor-pointer"
+                      >
+                        <Upload className="h-3 w-3" />
+                        外挂字幕
+                      </button>
+                    </div>
+
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        aria-pressed={selectedSubtitle === 'off'}
+                        onClick={() => selectSubtitleTrack('off')}
+                        className={cn(
+                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer',
+                          selectedSubtitle === 'off'
+                            ? 'bg-primary/15 text-primary font-medium'
+                            : 'text-zinc-300 hover:bg-white/10 hover:text-white',
+                        )}
+                      >
+                        <Check
+                          className={cn(
+                            'h-3.5 w-3.5 shrink-0',
+                            selectedSubtitle === 'off' ? 'opacity-100' : 'opacity-0',
+                          )}
+                        />
+                        <span className="truncate">关闭字幕</span>
+                      </button>
+
+                      {subtitleOptions.map(opt => {
+                        const active = selectedSubtitle === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => selectSubtitleTrack(opt.id)}
+                            className={cn(
+                              'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer',
+                              active
+                                ? 'bg-primary/15 text-primary font-medium'
+                                : 'text-zinc-300 hover:bg-white/10 hover:text-white',
+                            )}
+                          >
+                            <Check className={cn('h-3.5 w-3.5 shrink-0', active ? 'opacity-100' : 'opacity-0')} />
+                            <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                          </button>
+                        );
+                      })}
+
+                      {cloudSubtitles.map(item => {
+                        const optionId = `cloud:${item.id}`;
+                        const active = selectedSubtitle === optionId;
+                        const loading = loadingCloudSubtitleId === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            disabled={loading}
+                            aria-pressed={active}
+                            onClick={() => void selectCloudSubtitle(item)}
+                            className={cn(
+                              'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors cursor-pointer disabled:opacity-60',
+                              active
+                                ? 'bg-primary/15 text-primary font-medium'
+                                : 'text-zinc-300 hover:bg-white/10 hover:text-white',
+                            )}
+                          >
+                            {loading ? (
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+                            ) : (
+                              <Check className={cn('h-3.5 w-3.5 shrink-0', active ? 'opacity-100' : 'opacity-0')} />
+                            )}
+                            <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                            <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] text-zinc-400">
+                              网盘
+                            </span>
+                          </button>
+                        );
+                      })}
+
+                      {subtitleOptions.length === 0 && cloudSubtitles.length === 0 && (
+                        <p className="px-2 py-1 text-[11px] text-muted-foreground">
+                          暂无内置字幕，可点击右上角加载本地字幕
+                        </p>
+                      )}
+                    </div>
+
+                    {subtitleError && (
+                      <p
+                        role="alert"
+                        className="mt-2 rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-red-200"
+                      >
+                        {subtitleError}
+                      </p>
+                    )}
+
+                    <div className="mt-3 space-y-2.5 border-t border-white/10 pt-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">字号</span>
+                        <div className="flex items-center gap-1" role="group" aria-label="字幕字号">
+                          {(
+                            [
+                              { value: 'small', label: '小' },
+                              { value: 'medium', label: '中' },
+                              { value: 'large', label: '大' },
+                            ] as const
+                          ).map(opt => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              aria-pressed={subtitleSize === opt.value}
+                              onClick={() => handleSubtitleSizeChange(opt.value)}
+                              className={cn(
+                                'rounded-md border px-2 py-0.5 text-[11px] transition-colors cursor-pointer',
+                                subtitleSize === opt.value
+                                  ? 'border-primary/50 bg-primary/15 text-primary font-medium'
+                                  : 'border-white/10 bg-white/[0.04] text-zinc-300 hover:bg-white/10',
+                              )}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">时间偏移</span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="字幕提前 0.5 秒"
+                            onClick={() => handleSubtitleOffsetChange(Math.round((subtitleOffset - 0.5) * 100) / 100)}
+                            className="rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-white/10 cursor-pointer"
+                          >
+                            -0.5s
+                          </button>
+                          <input
+                            type="number"
+                            aria-label="字幕时间偏移（秒）"
+                            min={-30}
+                            max={30}
+                            step={0.25}
+                            value={subtitleOffset}
+                            onChange={e => handleSubtitleOffsetChange(Number(e.target.value))}
+                            className="w-16 rounded-md border border-white/12 bg-black/40 px-1.5 py-0.5 text-center text-[11px] text-foreground tabular-nums focus:outline-none focus:ring-1 focus:ring-ring"
+                          />
+                          <button
+                            type="button"
+                            aria-label="字幕延后 0.5 秒"
+                            onClick={() => handleSubtitleOffsetChange(Math.round((subtitleOffset + 0.5) * 100) / 100)}
+                            className="rounded-md border border-white/10 bg-white/[0.04] px-1.5 py-0.5 text-[11px] text-zinc-300 hover:bg-white/10 cursor-pointer"
+                          >
+                            +0.5s
+                          </button>
+                          {subtitleOffset !== 0 && (
+                            <button
+                              type="button"
+                              aria-label="重置字幕偏移"
+                              title="重置偏移"
+                              onClick={() => handleSubtitleOffsetChange(0)}
+                              className="rounded-md p-1 text-zinc-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <input
+                  ref={subtitleFileInputRef}
+                  type="file"
+                  accept=".srt,.vtt,.ass,.ssa"
+                  className="hidden"
+                  onChange={e => void handleLocalSubtitleFile(e)}
+                />
                 {/* Timeline Row */}
                 <div className="flex items-center gap-3">
                   <input
@@ -1588,6 +2129,29 @@ export function WatchPage() {
                         </SelectContent>
                       </Select>
                     )}
+
+                    <button
+                      ref={subtitleButtonRef}
+                      type="button"
+                      aria-haspopup="dialog"
+                      aria-expanded={subtitleMenuOpen}
+                      aria-label="字幕"
+                      title="字幕"
+                      onClick={() => {
+                        setSubtitleError(null);
+                        setSubtitleMenuOpen(prev => !prev);
+                        showControls();
+                      }}
+                      className={cn(
+                        'flex h-7 max-w-[8.5rem] items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap',
+                        selectedSubtitle !== 'off' || captionsVisible
+                          ? 'border-primary/45 bg-primary/15 text-primary hover:bg-primary/20'
+                          : 'border-white/15 bg-black/50 text-foreground hover:bg-white/[0.11]',
+                      )}
+                    >
+                      <Captions className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{activeSubtitleLabel || '字幕'}</span>
+                    </button>
 
                     {!webFullscreen && (
                       <button

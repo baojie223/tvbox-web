@@ -84,6 +84,11 @@ export interface QualityOption {
   name: string;
 }
 
+export interface ExternalSubtitleItem {
+  id: string;
+  name: string;
+}
+
 export interface EpisodeItem {
   name: string;
   id?: string;
@@ -92,7 +97,7 @@ export interface EpisodeItem {
   size?: number;
   compatible?: CompatibleMediaInfo;
   qualities?: QualityOption[];
-  externalSubtitles?: Array<{ name: string; url: string }>;
+  externalSubtitles?: ExternalSubtitleItem[];
 }
 
 export interface PlayLine {

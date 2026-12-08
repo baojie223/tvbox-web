@@ -171,3 +171,10 @@
 body:has(.watch-stage-webfs) {
   overflow: hidden;
 }
+
+video[data-subtitle-size='small']::cue {
+  font-size: 80%;
+}
+video[data-subtitle-size='large']::cue {
+  font-size: 140%;
+}
