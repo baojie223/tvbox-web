@@ -5,10 +5,23 @@ import { httpUrl, upstream } from '../http/upstream.mjs';
 
 const origin = 'https://pan.baidu.com';
 const shortPattern = /^1[A-Za-z0-9_-]{5,127}$/;
-const video = /\.(?:mp4|m4v|webm|mkv|mov|ts)$/i;
+const video = /\.(?:mp4|m4v|webm|mkv|mov|ts|m2ts|iso)$/i;
+const directVideo = /\.(?:mp4|m4v|webm|mkv|mov|ts)$/i;
+const disguisedVideoExtension = /\.(?:mp3|flac|wav|aac|ogg|m4a|png|jpe?g|webp|gif|bmp|pdf|txt|dat|bin|exe|apk|docx?)$/i;
+const minDisguisedVideoSize = 100 * 1024 * 1024;
+
+export function isBaiduVideoFile(entry) {
+  const name = String(entry?.name ?? '');
+  if (!name || entry?.dir) return false;
+  if (video.test(name)) return true;
+  const size = Number(entry?.size);
+  return Number.isFinite(size) && size >= minDisguisedVideoSize && disguisedVideoExtension.test(name);
+}
 const textSubtitle = /\.(?:srt|vtt|ass|ssa)$/i;
 const cache = new Map();
 const pending = new Map();
+const webSessions = new Map();
+const originalLinks = new Map();
 const files = new Map();
 const fileIds = new Map();
 const manifests = new Map();
@@ -91,6 +104,7 @@ function checked(data, operation) {
   if (code === 0) return data.data;
   if (code === -6) throw new BaiduLoginError('百度网盘需要有效登录，请扫码后重试。');
   if (code === 118 || code === 9019) throw new Error('百度网盘未向当前分享提供原文件地址（' + code + '）。');
+  if (code === -20) throw new Error('百度网盘触发了下载验证（-20），请稍候重试或切换其他线路。');
   if (code === -12 || code === -62) throw new Error('百度分享提取码错误或需要验证（' + code + '）。');
   if (code === 2 || code === 140) throw new Error('百度分享不可访问，请确认链接和提取码（' + code + '）。');
   throw new Error('百度网盘' + operation + '失败（' + code + '）。');
@@ -160,7 +174,7 @@ async function walk(share, signal) {
             visited.add(entry.path);
             queue.push(entry.path);
           }
-        } else if (video.test(entry.name) || textSubtitle.test(entry.name)) discovered.set(entry.path, entry);
+        } else if (isBaiduVideoFile(entry) || textSubtitle.test(entry.name)) discovered.set(entry.path, entry);
       }
       if (!data.has_more || !data.list.length || data.has_more === '0') break;
     }
@@ -208,7 +222,7 @@ export async function baiduShareEpisodes(value, signal) {
   if (!share) throw new Error('无法识别百度分享链接。');
   const { entries } = await listing(share, signal);
   return entries
-    .filter(entry => video.test(entry.name))
+    .filter(entry => isBaiduVideoFile(entry))
     .sort((a, b) => a.path.localeCompare(b.path, 'zh-CN', { numeric: true }))
     .map(entry => ({ name: entry.name, id: register(share, entry), ...(entry.size ? { size: entry.size } : {}) }));
 }
@@ -278,6 +292,23 @@ async function authorize(share, file, signal) {
   const account = baiduAccount();
   if (!account) throw new BaiduLoginError('请先扫码登录百度网盘。');
   const { meta, referer, entries } = await listing(share, signal);
+  const sessionKey = JSON.stringify([account.id, share.short, share.password]);
+  const cached = webSessions.get(sessionKey);
+  if (cached && cached.until > Date.now()) {
+    return {
+      account,
+      meta,
+      referer,
+      entries,
+      jar: new Map(cached.jar),
+      signal,
+      short: share.short,
+      bdstoken: cached.bdstoken,
+      jsToken: cached.jsToken,
+      vip: cached.vip,
+      sessionKey,
+    };
+  }
   const jar = new Map(
     account.cookie.split('; ').map(pair => {
       const index = pair.indexOf('=');
@@ -285,7 +316,7 @@ async function authorize(share, file, signal) {
     }),
   );
   jar.delete('BDCLND');
-  const context = { account, meta, referer, entries, jar, signal, short: share.short };
+  const context = { account, meta, referer, entries, jar, signal, short: share.short, sessionKey };
 
   // The share page completes Passport's exchange for the Netdisk web session.
   const initial = await pageData(share, null, context);
@@ -305,7 +336,16 @@ async function authorize(share, file, signal) {
   if (typeof bdstoken !== 'string' || !/^[A-Za-z0-9_-]{16,256}$/.test(bdstoken)) {
     throw new BaiduLoginError('百度网盘未返回网页会话，请重新扫码。');
   }
-  return { ...context, bdstoken, jsToken, vip: Number(locals?.is_svip) ? '2' : Number(locals?.is_vip) ? '1' : '0' };
+  const vip = Number(locals?.is_svip) ? '2' : Number(locals?.is_vip) ? '1' : '0';
+  if (webSessions.size >= 48) webSessions.delete(webSessions.keys().next().value);
+  webSessions.set(sessionKey, {
+    jar: new Map(jar),
+    bdstoken,
+    jsToken,
+    vip,
+    until: Date.now() + 5 * 60_000,
+  });
+  return { ...context, bdstoken, jsToken, vip };
 }
 
 async function grant(context) {
@@ -322,7 +362,19 @@ async function grant(context) {
 }
 
 async function original(file, context, tpl) {
-  const { meta, jar, referer, account, bdstoken, jsToken } = context;
+  const { meta, jar, referer, account, bdstoken, jsToken, short } = context;
+  const linkKey = JSON.stringify([account.id, short, file.fid]);
+  const cachedLink = originalLinks.get(linkKey);
+  if (cachedLink && cachedLink.until > Date.now()) {
+    return {
+      url: cachedLink.url,
+      headers: { 'user-agent': 'netdisk', referer },
+      privateCookie: new URL(cachedLink.url).origin === origin ? cookieHeader(jar) : undefined,
+      baiduSession: account.id,
+      hls: false,
+      linkKey,
+    };
+  }
   const { response } = await webRequest(
     '/api/sharedownload',
     {
@@ -344,16 +396,20 @@ async function original(file, context, tpl) {
     },
   );
   const result = await json(response);
+  if (Number(result.errno) === -6) webSessions.delete(context.sessionKey);
   checked(result, '获取原文件');
   const entry = Array.isArray(result.list?.[0]) ? result.list[0][0] : result.list?.[0];
   const link = typeof entry === 'string' ? entry : entry?.dlink;
   if (!baiduMediaUrl(link)) throw new Error('百度没有提供可播放的原文件地址。');
+  if (originalLinks.size >= 128) originalLinks.delete(originalLinks.keys().next().value);
+  originalLinks.set(linkKey, { url: link, until: Date.now() + 30 * 60_000 });
   return {
     url: link,
-    headers: { 'user-agent': baiduAgent, referer },
+    headers: { 'user-agent': 'netdisk', referer },
     privateCookie: new URL(link).origin === origin ? cookieHeader(jar) : undefined,
     baiduSession: account.id,
     hls: false,
+    linkKey,
   };
 }
 
@@ -411,13 +467,14 @@ export function readBaiduManifest(id) {
 
 export async function readBaiduEpisode(id, signal, quality = 'auto') {
   const record = files.get(id);
-  if (!record || !video.test(record.file.name)) throw new Error('百度分集已过期，请刷新影片详情。');
+  if (!record || !isBaiduVideoFile(record.file)) throw new Error('百度分集已过期，请刷新影片详情。');
   const { share, file } = record;
   const context = await authorize(share, file, signal);
   const tpl = await grant(context);
   let media;
   let previewError;
-  if (quality !== 'original') {
+  const skipPreview = !directVideo.test(file.name);
+  if (quality !== 'original' && !skipPreview) {
     try {
       media = await preview(file, context, tpl);
     } catch (error) {
@@ -434,13 +491,19 @@ export async function readBaiduEpisode(id, signal, quality = 'auto') {
         throw new Error(previewError.message + ' ' + error.message);
       throw error;
     }
-    if (/\.mkv$/i.test(file.name))
-      media.layout = await inspectMediaLayout(
-        media.url,
-        media.privateCookie ? { ...media.headers, cookie: media.privateCookie } : media.headers,
-        signal,
-        { allowRedirect: baiduMediaUrl },
-      );
+    if (/\.mkv$/i.test(file.name) || skipPreview) {
+      try {
+        media.layout = await inspectMediaLayout(
+          media.url,
+          media.privateCookie ? { ...media.headers, cookie: media.privateCookie } : media.headers,
+          signal,
+          { allowRedirect: baiduMediaUrl, fileName: file.name },
+        );
+      } catch (error) {
+        if (media.linkKey) originalLinks.delete(media.linkKey);
+        throw error;
+      }
+    }
   }
   const base = file.path.replace(/\.[^.]+$/, '');
   media.externalSubtitles = context.entries

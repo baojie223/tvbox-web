@@ -47,7 +47,7 @@ function readBlock(key, url, options, start, end, total) {
 export async function sendMobileInput(token, url, options, layout, req, res) {
   const range = mediaByteRange(layout, req.headers.range);
   if (!range) return res.writeHead(416, { 'Content-Range': `bytes */${layout.length}` }).end();
-  const total = layout.length + layout.offset;
+  const total = layout.fileLength ?? layout.length + layout.offset;
   const headers = { 'Content-Type': layout.type, 'Content-Length': range.length, 'Accept-Ranges': 'bytes' };
   if (range.contentRange) headers['Content-Range'] = range.contentRange;
   const status = range.contentRange ? 206 : 200;

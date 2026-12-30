@@ -262,18 +262,23 @@ export function createApp({ getInternalOrigin = () => 'http://127.0.0.1:4380' } 
     const resolvedAt = performance.now();
     const quark = isQuarkSource(site) && !id.startsWith('baidu:');
     const preserveVideo = quark && mobileParam === 'original';
-    if (episode.layout?.type === 'video/x-matroska') {
+    if (episode.layout?.type === 'video/x-matroska' || episode.layout?.type === 'video/mp2t') {
       const origin = getInternalOrigin();
+      const forceRemux = episode.layout.type === 'video/mp2t';
       const key = JSON.stringify([
         site.kind,
         id,
         episode.quarkSession ?? episode.baiduSession ?? 'guest',
         preserveVideo,
+        forceRemux,
       ]);
       const cached = probeCache.get(key);
       let value = cached?.value;
       if (!cached || cached.until <= Date.now()) {
-        value = await inspectCompatibleMedia(origin + playback(episode).url, c.req.raw.signal, { preserveVideo });
+        value = await inspectCompatibleMedia(origin + playback(episode).url, c.req.raw.signal, {
+          preserveVideo,
+          forceRemux,
+        });
         if (probeCache.size >= 128) probeCache.delete(probeCache.keys().next().value);
         probeCache.set(key, { value, until: Date.now() + 300_000 });
       }

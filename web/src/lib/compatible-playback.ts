@@ -14,8 +14,25 @@ export interface PlayableCompatibleMedia {
 
 interface Mp4Box {
   type: number;
+  offset: number;
   start: number;
   end: number;
+}
+
+const BOX_MOOV = 0x6d6f6f76; // moov
+const BOX_MVHD = 0x6d766864; // mvhd
+const BOX_TRAK = 0x7472616b; // trak
+const BOX_EDTS = 0x65647473; // edts
+const BOX_ELST = 0x656c7374; // elst
+
+interface TrackEmptyEdit {
+  trak: Mp4Box;
+  edts: Mp4Box;
+  elst: Mp4Box;
+  version: number;
+  entryCount: number;
+  entrySize: number;
+  duration: bigint;
 }
 
 function waitFor(target: EventTarget, event: string, signal: AbortSignal): Promise<void> {
@@ -42,37 +59,134 @@ function* mp4Boxes(data: DataView, start = 0, end = data.byteLength): Generator<
   for (let offset = start; offset + 8 <= end;) {
     const size = data.getUint32(offset);
     if (size < 8 || offset + size > end) return;
-    yield { type: data.getUint32(offset + 4), start: offset + 8, end: offset + size };
+    yield { type: data.getUint32(offset + 4), offset, start: offset + 8, end: offset + size };
     offset += size;
   }
 }
 
-function movieStart(bytes: Uint8Array): number | undefined {
+export function normalizeInitSegment(bytes: Uint8Array): { offset: number; bytes: Uint8Array } | undefined {
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const find = (type: number, parent?: Mp4Box) =>
     [...mp4Boxes(data, parent?.start, parent?.end)].find(box => box.type === type);
-  const movie = find(0x6d6f6f76); // moov
+  const movie = find(BOX_MOOV);
   if (!movie) return undefined;
-  const header = find(0x6d766864, movie); // mvhd
-  const track = find(0x7472616b, movie); // First track is video.
-  const edit = track && find(0x65647473, track);
-  const list = edit && find(0x656c7374, edit);
-  if (!header || !list || list.start + 16 > list.end) return 0;
+
+  const header = find(BOX_MVHD, movie);
+  if (!header || header.start + 4 > header.end) return { offset: 0, bytes };
   const timescaleOffset = header.start + (data.getUint8(header.start) ? 20 : 12);
-  if (timescaleOffset + 4 > header.end) return 0;
+  if (timescaleOffset + 4 > header.end) return { offset: 0, bytes };
   const timescale = data.getUint32(timescaleOffset);
-  if (!timescale) return 0;
-  const version = data.getUint8(list.start);
-  if (version === 1) {
-    return list.start + 24 <= list.end && data.getBigInt64(list.start + 16) === -1n
-      ? Number(data.getBigUint64(list.start + 8)) / timescale
-      : 0;
+  if (!timescale) return { offset: 0, bytes };
+
+  const tracks = [...mp4Boxes(data, movie.start, movie.end)].filter(box => box.type === BOX_TRAK);
+  if (!tracks.length) return { offset: 0, bytes };
+
+  const edits: TrackEmptyEdit[] = [];
+  for (const trak of tracks) {
+    const edts = find(BOX_EDTS, trak);
+    const elst = edts && find(BOX_ELST, edts);
+    if (!edts || !elst || elst.start + 8 > elst.end) return { offset: 0, bytes };
+    const version = data.getUint8(elst.start);
+    if (version !== 0 && version !== 1) return { offset: 0, bytes };
+    const entryCount = data.getUint32(elst.start + 4);
+    const entrySize = version === 1 ? 20 : 12;
+    if (!entryCount || elst.start + 8 + entrySize > elst.end) return { offset: 0, bytes };
+    const duration = version === 1 ? data.getBigUint64(elst.start + 8) : BigInt(data.getUint32(elst.start + 8));
+    const mediaTime = version === 1 ? data.getBigInt64(elst.start + 16) : BigInt(data.getInt32(elst.start + 12));
+    if (mediaTime !== -1n || duration <= 0n) return { offset: 0, bytes };
+    edits.push({ trak, edts, elst, version, entryCount, entrySize, duration });
   }
-  return data.getInt32(list.start + 12) === -1 ? data.getUint32(list.start + 8) / timescale : 0;
+
+  let commonTicks = edits[0].duration;
+  for (let i = 1; i < edits.length; i++) {
+    if (edits[i].duration < commonTicks) commonTicks = edits[i].duration;
+  }
+  if (commonTicks <= 0n) return { offset: 0, bytes };
+
+  const rewrittenTracks = new Map<Mp4Box, Uint8Array>();
+  let moovDelta = 0;
+
+  for (const edit of edits) {
+    const remaining = edit.duration - commonTicks;
+    const trakBytes = bytes.slice(edit.trak.offset, edit.trak.end);
+    const edtsRel = edit.edts.offset - edit.trak.offset;
+    const elstRel = edit.elst.offset - edit.trak.offset;
+
+    if (remaining > 0n) {
+      const view = new DataView(trakBytes.buffer, trakBytes.byteOffset, trakBytes.byteLength);
+      const durOffset = elstRel + 16;
+      if (edit.version === 1) view.setBigUint64(durOffset, remaining);
+      else view.setUint32(durOffset, Number(remaining));
+      rewrittenTracks.set(edit.trak, trakBytes);
+    } else if (edit.entryCount > 1) {
+      const cutStart = elstRel + 16;
+      const cutEnd = cutStart + edit.entrySize;
+      const next = new Uint8Array(trakBytes.length - edit.entrySize);
+      next.set(trakBytes.subarray(0, cutStart), 0);
+      next.set(trakBytes.subarray(cutEnd), cutStart);
+      const view = new DataView(next.buffer, next.byteOffset, next.byteLength);
+      view.setUint32(0, next.length);
+      view.setUint32(edtsRel, edit.edts.end - edit.edts.offset - edit.entrySize);
+      view.setUint32(elstRel, edit.elst.end - edit.elst.offset - edit.entrySize);
+      view.setUint32(elstRel + 12, edit.entryCount - 1);
+      rewrittenTracks.set(edit.trak, next);
+      moovDelta -= edit.entrySize;
+    } else {
+      const edtsChildren = [...mp4Boxes(data, edit.edts.start, edit.edts.end)];
+      if (edtsChildren.length === 1 && edtsChildren[0].offset === edit.elst.offset) {
+        const edtsSize = edit.edts.end - edit.edts.offset;
+        const next = new Uint8Array(trakBytes.length - edtsSize);
+        next.set(trakBytes.subarray(0, edtsRel), 0);
+        next.set(trakBytes.subarray(edtsRel + edtsSize), edtsRel);
+        const view = new DataView(next.buffer, next.byteOffset, next.byteLength);
+        view.setUint32(0, next.length);
+        rewrittenTracks.set(edit.trak, next);
+        moovDelta -= edtsSize;
+      } else {
+        const cutStart = elstRel + 16;
+        const cutEnd = cutStart + edit.entrySize;
+        const next = new Uint8Array(trakBytes.length - edit.entrySize);
+        next.set(trakBytes.subarray(0, cutStart), 0);
+        next.set(trakBytes.subarray(cutEnd), cutStart);
+        const view = new DataView(next.buffer, next.byteOffset, next.byteLength);
+        view.setUint32(0, next.length);
+        view.setUint32(edtsRel, edit.edts.end - edit.edts.offset - edit.entrySize);
+        view.setUint32(elstRel, edit.elst.end - edit.elst.offset - edit.entrySize);
+        view.setUint32(elstRel + 12, 0);
+        rewrittenTracks.set(edit.trak, next);
+        moovDelta -= edit.entrySize;
+      }
+    }
+  }
+
+  const out = new Uint8Array(bytes.length + moovDelta);
+  out.set(bytes.subarray(0, movie.start), 0);
+  let pos = movie.start;
+  let cursor = movie.start;
+  for (const trak of tracks) {
+    if (trak.offset > cursor) {
+      out.set(bytes.subarray(cursor, trak.offset), pos);
+      pos += trak.offset - cursor;
+    }
+    const replacement = rewrittenTracks.get(trak)!;
+    out.set(replacement, pos);
+    pos += replacement.length;
+    cursor = trak.end;
+  }
+  if (cursor < bytes.length) {
+    out.set(bytes.subarray(cursor), pos);
+  }
+  const outView = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  outView.setUint32(movie.offset, movie.end - movie.offset + moovDelta);
+  return { offset: Number(commonTicks) / timescale, bytes: out };
 }
 
 function mp4Type(codec: string, audio: boolean): string {
   return `video/mp4; codecs="${codec}${audio ? ', mp4a.40.2' : ''}"`;
+}
+
+function isQuotaExceeded(error: unknown): boolean {
+  return (error instanceof Error || error instanceof DOMException) && error.name === 'QuotaExceededError';
 }
 
 export async function playCompatibleMedia(
@@ -109,9 +223,11 @@ export async function playCompatibleMedia(
   const buffer = source.addSourceBuffer(type);
   source.duration = duration;
   const target = Number.isFinite(resume) && resume >= 1 && resume < source.duration - 2 ? resume : 0;
-  let resumePending: number | null = target > 0 ? target : null;
+  let resumePending: number | null = target;
   const front = 45;
   const byteLimit = 96 * 1024 ** 2;
+  let dynamicByteLimit = byteLimit;
+  let quotaHit = false;
   const subtitleReaders = embeddedSubtitles(video, subtitles, signal);
 
   let requestController: AbortController | undefined;
@@ -119,6 +235,20 @@ export async function playCompatibleMedia(
   let loadingStart = 0;
   let seekTimer: ReturnType<typeof setTimeout> | undefined;
   signal.addEventListener('abort', () => clearTimeout(seekTimer), { once: true });
+
+  function applyPendingResume() {
+    if (
+      resumePending !== null &&
+      buffer.buffered.length &&
+      buffer.buffered.end(buffer.buffered.length - 1) > resumePending
+    ) {
+      const position = Math.max(resumePending, buffer.buffered.start(0));
+      resumePending = null;
+      if (video.currentTime < buffer.buffered.start(0) || Math.abs(video.currentTime - position) > 0.02) {
+        video.currentTime = position;
+      }
+    }
+  }
 
   function load(start: number) {
     loadingStart = start;
@@ -141,6 +271,49 @@ export async function playCompatibleMedia(
         if (!response.ok) throw new Error(`原画音频转换失败（HTTP ${response.status}）。`);
         if (!response.body) throw new Error('媒体流不可用。');
         const reader = response.body.getReader();
+        const appendChunk = async (chunkBuffer: BufferSource) => {
+          let reducedLimit = false;
+          for (;;) {
+            active.throwIfAborted();
+            try {
+              buffer.appendBuffer(chunkBuffer);
+              await waitFor(buffer, 'updateend', active);
+              return;
+            } catch (error) {
+              if (!isQuotaExceeded(error) || !buffer.buffered.length) {
+                throw error;
+              }
+              quotaHit = true;
+              if (!reducedLimit) {
+                reducedLimit = true;
+                dynamicByteLimit = Math.max(16 * 1024 ** 2, Math.floor(dynamicByteLimit * 0.7));
+              }
+              applyPendingResume();
+              let appendedAfterEvict = false;
+              for (const margin of [5, 1, 0.5]) {
+                const cutoff = video.currentTime - margin;
+                if (cutoff <= buffer.buffered.start(0) + 0.05) continue;
+                buffer.remove(0, cutoff);
+                await waitFor(buffer, 'updateend', active);
+                try {
+                  buffer.appendBuffer(chunkBuffer);
+                  await waitFor(buffer, 'updateend', active);
+                  appendedAfterEvict = true;
+                  break;
+                } catch (retryError) {
+                  if (!isQuotaExceeded(retryError)) throw retryError;
+                }
+                if (!buffer.buffered.length) break;
+              }
+              if (appendedAfterEvict) return;
+              if (buffer.buffered.length && buffer.buffered.end(buffer.buffered.length - 1) > video.currentTime + 0.5) {
+                await waitFor(video, 'timeupdate', active);
+                continue;
+              }
+              throw error;
+            }
+          }
+        };
         try {
           let init: Uint8Array | null = new Uint8Array();
           const chunks: AsyncIterable<Uint8Array> = subtitleReaders.length
@@ -164,59 +337,47 @@ export async function playCompatibleMedia(
               const bytes: Uint8Array = new Uint8Array(init.length + value.length);
               bytes.set(init);
               bytes.set(value, init.length);
-              const offset = movieStart(bytes);
-              if (offset === undefined) {
+              const normalized = normalizeInitSegment(bytes);
+              if (!normalized) {
                 if (bytes.length > 1024 * 1024) throw new Error('原画转换缺少 MP4 初始化数据。');
                 init = bytes;
                 continue;
               }
-              // Chromium uses the fragment timeline. FFmpeg puts the seek offset in an empty edit.
-              buffer.timestampOffset = offset;
-              value = bytes;
+              // Move the common seek offset out of elst empty edits into timestampOffset so
+              // browsers that apply empty edits (Chrome 159+, Firefox) and browsers that ignore
+              // them do not double-shift the seek position.
+              buffer.timestampOffset = normalized.offset;
+              value = normalized.bytes;
               init = null;
             }
             const chunkBuffer = value as BufferSource;
-            try {
-              buffer.appendBuffer(chunkBuffer);
-            } catch (error) {
-              if (!(error instanceof Error) || error.name !== 'QuotaExceededError' || !buffer.buffered.length) {
-                throw error;
-              }
-              const cutoff = video.currentTime - 5;
-              if (cutoff <= buffer.buffered.start(0)) throw error;
-              buffer.remove(0, cutoff);
-              await waitFor(buffer, 'updateend', active);
-              buffer.appendBuffer(chunkBuffer);
-            }
+            await appendChunk(chunkBuffer);
             appended += value.byteLength;
-            await waitFor(buffer, 'updateend', active);
-            if (
-              resumePending !== null &&
-              buffer.buffered.length &&
-              buffer.buffered.end(buffer.buffered.length - 1) > resumePending
-            ) {
-              const position = Math.max(resumePending, buffer.buffered.start(0));
-              resumePending = null;
-              if (video.currentTime < buffer.buffered.start(0) || Math.abs(video.currentTime - position) > 0.02) {
-                video.currentTime = position;
-              }
-            }
+            applyPendingResume();
             const end = () => (buffer.buffered.length ? buffer.buffered.end(buffer.buffered.length - 1) : start);
             if (end() - start > 2) bytesPerSecond = appended / (end() - start);
-            const targetBuffer = bytesPerSecond ? Math.min(front, Math.max(3, byteLimit / bytesPerSecond - 20)) : front;
+            const maxBackBuffer = quotaHit ? 5 : 20;
+            const backBuffer = bytesPerSecond
+              ? Math.min(maxBackBuffer, Math.max(3, (dynamicByteLimit * 0.25) / bytesPerSecond))
+              : maxBackBuffer;
+            const targetBuffer = bytesPerSecond
+              ? Math.min(front, Math.max(3, dynamicByteLimit / bytesPerSecond - backBuffer))
+              : front;
             while (end() - (resumePending ?? video.currentTime) > targetBuffer) {
               await waitFor(video, 'timeupdate', active);
             }
-            const keepFrom = video.currentTime - 20;
-            if (buffer.buffered.length && buffer.buffered.start(0) + 5 < keepFrom) {
+            const keepFrom = video.currentTime - backBuffer;
+            const evictStep = Math.min(5, backBuffer * 0.5);
+            if (buffer.buffered.length && buffer.buffered.start(0) + evictStep < keepFrom) {
               buffer.remove(0, keepFrom);
               await waitFor(buffer, 'updateend', active);
             }
           }
+          if (buffer.updating) await waitFor(buffer, 'updateend', active);
           if (
             source.readyState === 'open' &&
             buffer.buffered.length &&
-            buffer.buffered.end(buffer.buffered.length - 1) >= duration - 0.5
+            buffer.buffered.end(buffer.buffered.length - 1) >= Math.max(0, duration - 5)
           ) {
             source.endOfStream();
           }

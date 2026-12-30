@@ -155,5 +155,6 @@ test('Baidu lists nested shares and gates playable media on a confirmed scan', a
   );
   const original = await readBaiduEpisode(episodes[0].id, undefined, 'original');
   assert.equal(original.hls, false);
+  assert.equal(original.headers['user-agent'], 'netdisk');
   assert.equal(original.privateCookie, undefined);
 });

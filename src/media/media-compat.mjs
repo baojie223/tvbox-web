@@ -83,14 +83,15 @@ async function inspectMedia(url, signal) {
   const subtitles = subtitleTracks(info);
   const time = /Duration: (\d+):(\d+):([\d.]+)/.exec(info);
   const duration = time && Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3]);
-  return { video, profile, audio, subtitles, duration };
+  const mpegts = /Input #0,\s*mpegts\b/.test(info);
+  return { video, profile, audio, subtitles, duration, mpegts };
 }
 
-export async function inspectCompatibleMedia(url, signal, { preserveVideo = false } = {}) {
-  const { video, profile, audio, subtitles, duration } = await inspectMedia(url, signal);
+export async function inspectCompatibleMedia(url, signal, { preserveVideo = false, forceRemux = false } = {}) {
+  const { video, profile, audio, subtitles, duration, mpegts } = await inspectMedia(url, signal);
   const convertAudio = audio && !['aac', 'mp3', 'opus', 'vorbis'].includes(audio);
   const canRemux = duration && ['hevc', 'h264'].includes(video);
-  if (!convertAudio && (!canRemux || (!preserveVideo && !subtitles.length))) return null;
+  if (!convertAudio && !forceRemux && (!canRemux || (!preserveVideo && !subtitles.length))) return null;
   if (!canRemux) throw new Error('此原画格式无法转换为浏览器兼容播放。');
   const codec =
     video === 'hevc'
@@ -99,23 +100,30 @@ export async function inspectCompatibleMedia(url, signal, { preserveVideo = fals
         : 'hvc1.1.6.L153.B0'
       : ({ Main: 'avc1.4d0028', 'Constrained Baseline': 'avc1.42e028', Baseline: 'avc1.420028' }[profile] ??
         'avc1.640028');
-  return { duration, video, codec, audio: audio ? (audio === 'aac' ? 'copy' : 'aac') : null, subtitles };
+  return {
+    duration,
+    video,
+    codec,
+    audio: audio ? (audio === 'aac' ? 'copy' : 'aac') : null,
+    subtitles,
+    ...(mpegts ? { mpegts: true } : {}),
+  };
 }
 
 export async function sendCompatibleMedia(url, start, media, signal, res) {
   const startedAt = performance.now();
-  const { video, audio, subtitles } = media;
+  const { video, audio, subtitles, mpegts } = media;
   // Reuse the original video and its timestamps so the browser can seek on the original timeline.
   const audioArgs =
     audio === 'copy'
-      ? ['-map', '0:a:0', '-c:a', 'copy']
+      ? ['-map', '0:a:0', '-c:a', 'copy', ...(mpegts ? ['-bsf:a', 'aac_adtstoasc'] : [])]
       : audio
         ? ['-map', '0:a:0', '-c:a', 'aac', '-ac', '2', '-b:a', '192k']
         : [];
   const child = openMedia(
     url,
     signal,
-    ['-loglevel', 'error', '-ss', String(start), '-copyts', '-noaccurate_seek'],
+    ['-loglevel', 'error', '-ss', String(start), '-copyts', '-start_at_zero', '-noaccurate_seek'],
     [
       '-map',
       '0:v:0',

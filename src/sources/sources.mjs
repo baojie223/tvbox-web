@@ -81,7 +81,7 @@ const netdiskSites = {
 };
 
 const quarkKinds = new Set(['huajuan', 'wogg', 'labi', 'shandian', 'huban', 'kuaiying', 'jutou']);
-const baiduKinds = new Set(['labi', 'shandian', 'huban', 'kuaiying', 'jutou']);
+const baiduKinds = new Set(['huajuan', 'labi', 'shandian', 'huban', 'kuaiying', 'jutou']);
 
 export function isQuarkSource(site) {
   return quarkKinds.has(site.kind);

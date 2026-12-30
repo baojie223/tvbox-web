@@ -13,7 +13,21 @@ const episodeCache = new Map();
 const episodeRequests = new Map();
 const quarkOrigin = 'https://pan.quark.cn';
 const shareId = /^[A-Za-z0-9_-]{1,128}$/;
-const videoFile = /\.(?:mp4|m4v|webm|mkv|mov|ts)$/i;
+const videoFile = /\.(?:mp4|m4v|webm|mkv|mov|ts|m2ts|iso)$/i;
+const disguisedVideoExtension = /\.(?:mp3|flac|wav|aac|ogg|m4a|png|jpe?g|webp|gif|bmp|pdf|txt|dat|bin|exe|apk|docx?)$/i;
+const minDisguisedVideoSize = 100 * 1024 * 1024;
+
+export function isQuarkVideoFile(file) {
+  const name = String(file?.file_name ?? '');
+  if (!name || file?.dir) return false;
+  if (videoFile.test(name)) return true;
+  const format = String(file?.format_type ?? '').toLowerCase();
+  if (file?.obj_category === 'video' || format.startsWith('video/') || format === 'application/x-matroska') {
+    return true;
+  }
+  const size = Number(file?.size);
+  return Number.isFinite(size) && size >= minDisguisedVideoSize && disguisedVideoExtension.test(name);
+}
 
 class QuarkGuest {
   #cookies = new Map();
@@ -122,7 +136,7 @@ class QuarkGuest {
     for (const folderId of folders) {
       for await (const file of this.folder(folderId)) {
         if (file.dir) folders.add(file.fid);
-        else if (videoFile.test(file.file_name ?? '')) {
+        else if (isQuarkVideoFile(file)) {
           this.files.set(folderId + '/' + file.fid, file);
           const size = Number(file.size);
           episodes.push({
@@ -186,7 +200,7 @@ export async function readQuarkEpisode(id, signal) {
   else await guest.init();
   const files = cachedFile ? [cachedFile] : guest.folder(folderId);
   for await (const file of files) {
-    if (file.fid !== fid || !videoFile.test(file.file_name ?? '')) continue;
+    if (file.fid !== fid || !isQuarkVideoFile(file)) continue;
     const body = {
       fids: [fid],
       pwd_id: share,
@@ -218,7 +232,9 @@ export async function readQuarkEpisode(id, signal) {
     }
     const headers = { 'user-agent': account ? quarkDesktopAgent : userAgent, referer: quarkOrigin + '/' };
     const { inspectMediaLayout } = await import('../media/media-layout.mjs');
-    const layout = await inspectMediaLayout(url, { ...headers, cookie: guest.cookie }, signal);
+    const layout = await inspectMediaLayout(url, { ...headers, cookie: guest.cookie }, signal, {
+      fileName: file.file_name,
+    });
     return {
       url: url.href,
       headers,

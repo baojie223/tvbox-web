@@ -8,7 +8,7 @@ const chunkSize = 4 * 1024 * 1024;
 export async function sendLayoutMedia(url, options, layout, req, res) {
   const range = mediaByteRange(layout, req.headers.range);
   if (!range) return res.writeHead(416, { 'Content-Range': `bytes */${layout.length}` }).end();
-  const total = layout.length + layout.offset;
+  const total = layout.fileLength ?? layout.length + layout.offset;
   const lastByte = start => Math.min(start + chunkSize - 1, range.end);
 
   async function part(start, end, signal = options.signal) {

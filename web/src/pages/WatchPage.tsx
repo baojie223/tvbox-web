@@ -109,7 +109,10 @@ function episodeLabel(name?: string): string {
   const clean = label
     .replace(/^\[[^\]]*gb\]/, '')
     .replace(/【.*$/, '')
-    .replace(/\.(mp4|mkv|mov|m4v|ts|webm)$/, '')
+    .replace(
+      /\.(mp4|mkv|mov|m4v|ts|m2ts|webm|iso|mp3|flac|wav|aac|ogg|m4a|png|jpe?g|webp|gif|bmp|pdf|txt|dat|bin|exe|apk|docx?)$/,
+      '',
+    )
     .trim();
   const match = /^(?:第\s*|ep?\s*)?(\d+)\s*[集话期]?$/.exec(clean);
   return match ? String(Number(match[1])) : label;
